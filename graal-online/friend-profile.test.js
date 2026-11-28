@@ -108,3 +108,29 @@ test('friend profile response respects the existing packet budget', () => {
   assert.equal(social.last().op, 'error');
   assert.ok(Buffer.byteLength(JSON.stringify(social.last())) < 1000);
 });
+
+test('offline profile keeps the last live head and restores it after a server restart', () => {
+  const fixture = accountFixture();
+  const packets = [];
+  const player = { id: 2, acc: 'account-2', ok: 1, nm: 'Último nome', h: 31, b: 8, e: { h: 3 }, pi: { st: 'Último status' }, ws: { readyState: 1 } };
+  const requester = { id: 1, acc: 'account-1', ws: { readyState: 1 } };
+  const players = new Map([[1, requester], [2, player]]);
+  let saved;
+  const options = { players, online: () => null, authorized: () => true, send: (socket, message) => packets.push(message),
+    save: data => { saved = data; }, describe: (account, live, full) => describe(fixture.account, fixture.state, live, full) };
+  const friends = createFriends(options);
+  friends.restore({ friends: { 'account-1': [{ a: 'account-2', nm: '?' }], 'account-2': [{ a: 'account-1', nm: 'Player 1' }] } });
+  friends.disconnect(player);
+  assert.equal(saved.profiles['account-2'].h, 31);
+  assert.equal(saved.profiles['account-2'].hs, undefined);
+  const restored = createFriends(options);
+  restored.restore(saved);
+  restored.handle(requester, { op: 'get' });
+  const code = packets.at(-1).friends[0].f;
+  assert.equal(packets.at(-1).friends[0].nm, 'Último nome');
+  restored.handle(requester, { op: 'profile', f: code });
+  assert.equal(packets.at(-1).appearance.h, 31);
+  assert.equal(packets.at(-1).profile.st, 'Último status');
+  assert.ok(packets.at(-1).skins.head.png);
+  assert.doesNotMatch(JSON.stringify(packets.at(-1)), /account-2|private-/);
+});

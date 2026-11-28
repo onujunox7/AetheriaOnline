@@ -32,8 +32,9 @@ module.exports = function friendProfile(account, state, player, full = false) {
   }
   const current = looks.selected(state);
   const animations = active?.lookAnimation || looks.animation(state);
-  const sources = { body: active ? active.bs : current.body, head: active ? active.hs : current.head,
-    sword: active ? active.ss : current.sword, shield: active ? active.ds : current.shield, hat: active ? active.ts : current.hat };
+  const source = (field, kind) => active && Object.hasOwn(active, field) ? active[field] : current[kind];
+  const sources = { body: source('bs', 'body'), head: source('hs', 'head'),
+    sword: source('ss', 'sword'), shield: source('ds', 'shield'), hat: source('ts', 'hat') };
   const nm = text(active?.nm, 24);
   const nickname = nm && nm !== '?' ? nm : text(data.graal_nick, 24);
   const revision = crypto.createHash('sha256').update(JSON.stringify([nickname, appearance, sources.head, sources.hat, state?.looks?.equipped])).digest('hex').slice(0, 24);

@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 module.exports = function createFriends({ players, send, authorized, online, save, describe, now = Date.now }) {
   const MAX_FRIENDS = 100, REQ_TTL = 120000, PM_MAX = 200;
   const lists = new Map();      // acc -> Map(acc do amigo -> nome visto por último)
+  const profiles = new Map();
   const requests = new Map();   // acc de quem recebe -> Map(acc de quem pediu -> { nm, until })
   const rate = new Map(), pmRate = new Map();
   const pub = acc => crypto.createHash('sha256').update('amigo:' + acc).digest('hex').slice(0, 16);
@@ -22,16 +23,22 @@ module.exports = function createFriends({ players, send, authorized, online, sav
   function persist() {
     const friends = {};
     for (const [acc, l] of lists) if (l.size) friends[acc] = [...l].map(([a, nm]) => ({ a, nm }));
-    save({ friends, savedAt: now() });
+    const publicProfiles = {};
+    for (const [acc, profile] of profiles) if (lists.get(acc)?.size) publicProfiles[acc] = profile;
+    save({ friends, profiles: publicProfiles, savedAt: now() });
   }
   function restore(data) {
     lists.clear();
+    profiles.clear();
     const f = data && typeof data.friends === 'object' && data.friends ? data.friends : {};
     for (const acc of Object.keys(f)) {
       if (!Array.isArray(f[acc])) continue;
       const l = new Map();
       for (const e of f[acc].slice(0, MAX_FRIENDS)) if (e && typeof e.a === 'string') l.set(e.a, clean(e.nm).slice(0, 24) || '?');
       if (l.size) lists.set(acc, l);
+    }
+    for (const [acc, profile] of Object.entries(data?.profiles || {})) {
+      if (lists.has(acc) && profile && typeof profile === 'object' && !Array.isArray(profile)) profiles.set(acc, profile);
     }
   }
   function expire() {
@@ -46,7 +53,7 @@ module.exports = function createFriends({ players, send, authorized, online, sav
     const l = mine(p.acc);
     const friends = [...l].map(([acc, nm]) => {
       const o = onlineP(acc);
-      const detail = describe ? describe(acc, o, false) : {};
+      const detail = describe ? describe(acc, o?.ok ? o : profiles.get(acc) || o, false) : {};
       const label = clean(detail.nm).slice(0, 24) || (o && name(o) !== '?' ? name(o) : nm);
       if (label !== '?' && label !== nm) l.set(acc, label);
       return { f: pub(acc), nm: label, on: !!o, id: o ? o.id : null, appearance: detail.appearance, revision: detail.revision };
@@ -75,7 +82,7 @@ module.exports = function createFriends({ players, send, authorized, online, sav
       const acc = byPub(l, String(m.f || ''));
       if (!acc) return error(p, 'Amigo não encontrado.');
       const other = onlineP(acc);
-      const detail = describe(acc, other, true);
+      const detail = describe(acc, other?.ok ? other : profiles.get(acc) || other, true);
       const response = { op: 'profile', f: pub(acc), nm: detail.nm || l.get(acc), on: !!other, id: other ? other.id : null,
         appearance: detail.appearance, revision: detail.revision, profile: detail.profile, skins: detail.skins };
       if (Buffer.byteLength(JSON.stringify(response)) > 600000) return error(p, 'Perfil indisponível no momento.');
@@ -148,7 +155,16 @@ module.exports = function createFriends({ players, send, authorized, online, sav
     if (changed) persist();
     void l; presence(p);
   }
-  function disconnect(p) { if (p && p.acc) { rate.delete(p.id); pmRate.delete(p.id); setImmediate(() => presence(p)); } }
+  function disconnect(p) {
+    if (!p?.acc) return;
+    if (p.ok && lists.get(p.acc)?.size) {
+      profiles.set(p.acc, { ok: 1, nm: name(p), h: p.h, b: p.b, e: p.e, c: p.c, pi: p.pi });
+      persist();
+    }
+    rate.delete(p.id);
+    pmRate.delete(p.id);
+    setImmediate(() => presence(p));
+  }
 
   return { handle, pm, restore, connect, disconnect, tick: expire };
 };
