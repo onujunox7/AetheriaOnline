@@ -3,12 +3,12 @@ const crypto = require('node:crypto');
 
 // Lista de amigos + mensagens privadas (PM). Tudo é decidido pelo servidor:
 // o cliente nunca recebe o id real da conta (acc), só um código público derivado dele.
-module.exports = function createFriends({ players, send, authorized, online, save, describe, now = Date.now }) {
+module.exports = function createFriends({ players, send, authorized, online, save, describe, privateMessages, now = Date.now }) {
   const MAX_FRIENDS = 100, REQ_TTL = 120000, PM_MAX = 200;
   const lists = new Map();      // acc -> Map(acc do amigo -> nome visto por último)
   const profiles = new Map();
   const requests = new Map();   // acc de quem recebe -> Map(acc de quem pediu -> { nm, until })
-  const rate = new Map(), pmRate = new Map();
+  const rate = new Map(), pmRate = new Map(), pmQueries = new Map();
   const pub = acc => crypto.createHash('sha256').update('amigo:' + acc).digest('hex').slice(0, 16);
   const live = p => !!p && players.get(p.id) === p && p.ws.readyState === 1 && authorized(p) && !!p.acc;
   const clean = s => String(s || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
@@ -129,21 +129,111 @@ module.exports = function createFriends({ players, send, authorized, online, sav
     persist(); state(p); if (other) { state(other); emit(other, { op: 'notice', message: name(p) + ' aceitou seu pedido de amizade.' }); }
   }
 
-  // PM: por código de amigo (f) ou por id de jogador online (id).
-  function pm(p, m) {
+  function pmPerson(acc, fallback = {}, full = false) {
+    const other = onlineP(acc);
+    let snapshot = other;
+    if (!other?.ok) {
+      snapshot = profiles.get(acc) || other;
+      const sentAt = Number(fallback.at || fallback.last_at || 0);
+      if (fallback.appearance && (!snapshot || Number(snapshot.at || 0) < sentAt)) snapshot = { ok: 1, ...fallback.appearance };
+    }
+    const detail = describe ? describe(acc, snapshot, full) : {};
+    const result = { f: pub(acc), nm: detail.nm || (other ? name(other) : fallback.nm || '?'), id: other ? other.id : -1, on: !!other };
+    if (full) {
+      result.appearance = detail.appearance || fallback.appearance || {};
+      result.skins = {};
+      for (const kind of ['head', 'hat']) if (detail.skins?.[kind]) result.skins[kind] = detail.skins[kind];
+    }
+    return result;
+  }
+
+  async function pmState(acc, before) {
+    const stored = await privateMessages.state(acc, before);
+    return { persistent: 1, revision: stored.revision, total: stored.total, next: stored.next, before: before || '',
+      convos: stored.threads.map(thread => ({ ...pmPerson(thread.peer, thread), last_id: thread.last_id, unread: thread.unread, at: Number(thread.last_at) })),
+      notice: stored.notice ? pmPerson(stored.notice.peer, stored.notice, true) : null };
+  }
+
+  async function pmPeer(p, code) {
+    const friend = byPub(mine(p.acc), code);
+    if (friend) return friend;
+    const resolved = p.pmPeersAccount === p.acc ? p.pmPeers?.get(code) : null;
+    if (resolved) return resolved;
+    return (await privateMessages.peers(p.acc)).find(acc => pub(acc) === code) || null;
+  }
+
+  function pmLine(row, account) {
+    return { mid: String(row.id), rid: row.sender_acc === account ? row.request_id : '', me: row.sender_acc === account,
+      x: row.body, at: Number(row.created_at) };
+  }
+
+  async function pm(p, m) {
     if (!live(p) || !m || typeof m !== 'object') return;
-    if (m.op !== 'send') return;
-    if (p.muted) return emitPm(p, { op: 'error', message: 'Você está silenciado.' });
-    if (limited(pmRate, p.id, 10000, 6)) return emitPm(p, { op: 'error', message: 'Devagar! Muitas mensagens seguidas.' });
-    const x = clean(m.x).slice(0, PM_MAX);
-    if (!x) return;
-    let target = null;
-    if (Number.isSafeInteger(m.id)) target = players.get(m.id);
-    else if (typeof m.f === 'string') { const acc = byPub(mine(p.acc), m.f); target = acc ? onlineP(acc) : null; }
-    if (!live(target) || target.id === p.id || target.acc === p.acc) return emitPm(p, { op: 'error', message: 'Esse jogador não está online.', f: typeof m.f === 'string' ? m.f : undefined });
-    const at = now();
-    emitPm(target, { op: 'msg', f: pub(p.acc), id: p.id, nm: name(p), x, at, friend: mine(target.acc).has(p.acc) });
-    emitPm(p, { op: 'sent', f: pub(target.acc), id: target.id, nm: name(target), x, at });
+    const account = p.acc;
+    const stillAuthorized = () => live(p) && p.acc === account;
+    const fail = (message, retry = false, retryAfter = 0) => emitPm(p, { op: 'error', rid: m.rid, message, retry, retry_after: retryAfter });
+    if (!privateMessages) return fail('Mensagens indisponíveis no momento.', true);
+    if (m.op === 'send') {
+      if (p.muted) return fail('Você está silenciado.');
+      if (limited(pmRate, p.id, 10000, 6)) return fail('Devagar! Muitas mensagens seguidas.', true, 10000);
+    } else if (limited(pmQueries, p.id, 1000, 20)) {
+      return fail('Aguarde um instante.', true, 1000);
+    }
+    try {
+      if (m.op === 'get') {
+        const mailbox = await pmState(account, m.before);
+        if (stillAuthorized()) emitPm(p, { op: 'state', ...mailbox });
+        return;
+      }
+      if (m.op === 'resolve') {
+        const other = Number.isSafeInteger(m.id) ? players.get(m.id) : null;
+        if (!live(other) || other.acc === account || other.hid) return fail('Jogador indisponível.');
+        if (!p.pmPeers || p.pmPeersAccount !== account) {
+          p.pmPeers = new Map();
+          p.pmPeersAccount = account;
+        }
+        if (p.pmPeers.size >= 100 && !p.pmPeers.has(pub(other.acc))) return fail('Abra uma conversa existente.');
+        p.pmPeers.set(pub(other.acc), other.acc);
+        return emitPm(p, { op: 'resolved', ...pmPerson(other.acc), lookup_id: m.id });
+      }
+      let peer = null;
+      if (m.op === 'send' && Number.isSafeInteger(m.id)) {
+        const other = players.get(m.id);
+        if (live(other)) peer = other.acc;
+      } else if (typeof m.f === 'string') {
+        peer = await pmPeer(p, m.f);
+      }
+      if (!stillAuthorized()) return;
+      if (!peer || peer === account) return fail('Destinatário indisponível. Abra novamente o perfil dele.');
+      if (m.op === 'history') {
+        const history = await privateMessages.history(account, peer, m.before);
+        if (stillAuthorized()) emitPm(p, { op: 'history', ...pmPerson(peer), rid: m.rid, before: m.before || '', next: history.next,
+          lines: history.rows.map(row => pmLine(row, account)) });
+        return;
+      }
+      if (m.op === 'read') {
+        await privateMessages.markRead(account, peer, m.through, stillAuthorized);
+        const mailbox = await pmState(account);
+        if (stillAuthorized()) emitPm(p, { op: 'read', f: pub(peer), through: String(m.through), mailbox });
+        return;
+      }
+      if (m.op !== 'send') return;
+      const x = [...clean(m.x)].slice(0, PM_MAX).join('');
+      if (!x) return fail('Escreva uma mensagem.');
+      const sender = pmPerson(account, { nm: name(p) }, true);
+      const recipient = pmPerson(peer, { nm: mine(account).get(peer) }, true);
+      const rid = typeof m.rid === 'string' ? m.rid : crypto.randomBytes(16).toString('hex');
+      const row = await privateMessages.append({ from: account, to: peer, requestId: rid, body: x,
+        senderName: sender.nm, recipientName: recipient.nm, senderAppearance: sender.appearance, recipientAppearance: recipient.appearance }, stillAuthorized);
+      const [senderState, recipientState] = await Promise.all([pmState(account), pmState(peer)]);
+      const other = onlineP(peer);
+      if (other) emitPm(other, { op: 'msg', ...sender, ...pmLine(row, peer), mailbox: recipientState, friend: mine(peer).has(account) });
+      if (stillAuthorized()) emitPm(p, { op: 'sent', ...recipient, ...pmLine(row, account), mailbox: senderState });
+    } catch (failure) {
+      if (!stillAuthorized()) return;
+      if (['invalid_message', 'invalid_message_id', 'request_conflict'].includes(failure.message)) return fail('Não foi possível validar esta mensagem.');
+      fail('Não foi possível confirmar o PM. Ele será reenviado.', true, 3000);
+    }
   }
 
   function connect(p) {
@@ -158,11 +248,12 @@ module.exports = function createFriends({ players, send, authorized, online, sav
   function disconnect(p) {
     if (!p?.acc) return;
     if (p.ok && lists.get(p.acc)?.size) {
-      profiles.set(p.acc, { ok: 1, nm: name(p), h: p.h, b: p.b, e: p.e, c: p.c, pi: p.pi });
+      profiles.set(p.acc, { ok: 1, nm: name(p), h: p.h, b: p.b, e: p.e, c: p.c, pi: p.pi, at: now() });
       persist();
     }
     rate.delete(p.id);
     pmRate.delete(p.id);
+    pmQueries.delete(p.id);
     setImmediate(() => presence(p));
   }
 

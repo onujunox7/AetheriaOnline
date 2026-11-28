@@ -5,12 +5,39 @@ const createFriends = require('./friends');
 function setup() {
   let time = 100000;
   const players = new Map(), acc = new Map(), saved = [];
+  const messages = [];
+  const privateMessages = {
+    async append(message) {
+      const row = { id: String(messages.length + 1), sender_acc: message.from, recipient_acc: message.to,
+        request_id: message.requestId, body: message.body, created_at: time };
+      messages.push(row);
+      return row;
+    },
+    async state(account) {
+      const threads = new Map();
+      for (const row of messages) {
+        if (row.sender_acc !== account && row.recipient_acc !== account) continue;
+        const peer = row.sender_acc === account ? row.recipient_acc : row.sender_acc;
+        const thread = threads.get(peer) || { peer, last_id: row.id, last_at: time, unread: 0 };
+        thread.last_id = row.id;
+        if (row.recipient_acc === account) thread.unread++;
+        threads.set(peer, thread);
+      }
+      const received = messages.filter(row => row.recipient_acc === account);
+      return { revision: String(messages.length), total: received.length, threads: [...threads.values()], next: '',
+        notice: received.length ? { peer: received.at(-1).sender_acc } : null };
+    },
+    async peers(account) {
+      return [...new Set(messages.filter(row => row.sender_acc === account || row.recipient_acc === account)
+        .map(row => row.sender_acc === account ? row.recipient_acc : row.sender_acc))];
+    }
+  };
   for (let i = 1; i <= 4; i++) {
     const p = { id: i, acc: 'acc' + i, nm: 'Player ' + i, auth: true, ws: { readyState: 1, messages: [] } };
     players.set(i, p); acc.set(p.acc, p);
   }
   const friends = createFriends({ players, send: (ws, m) => ws.messages.push(m), authorized: p => p.auth,
-    online: a => acc.get(a), save: d => saved.push(d), now: () => time });
+    online: a => acc.get(a), save: d => saved.push(d), privateMessages, now: () => time });
   const act = (id, op, extra = {}) => { time += 150; friends.handle(players.get(id), { op, ...extra }); };
   const msgs = id => players.get(id).ws.messages;
   const last = id => msgs(id).at(-1);
@@ -44,30 +71,30 @@ test('adding someone who already asked you accepts immediately; remove works bot
   assert.equal(s.state(1).friends.length, 0); assert.equal(s.state(2).friends.length, 0);
   s.act(1, 'add', { id: 1 }); assert.equal(s.last(1).op, 'error');
 });
-test('offline friends show as offline and cannot receive PM', () => {
+test('offline friends receive a durable PM without an online connection', async () => {
   const s = setup();
   s.act(1, 'add', { id: 2 }); s.act(2, 'accept', { f: s.state(2).requests[0].f });
   const f = s.state(1).friends[0].f;
   s.acc.delete('acc2'); s.players.delete(2);
   assert.equal(s.state(1).friends[0].on, false);
-  s.friends.pm(s.players.get(1), { op: 'send', f, x: 'oi' });
-  assert.equal(s.last(1).t, 'pm'); assert.equal(s.last(1).op, 'error');
+  await s.friends.pm(s.players.get(1), { op: 'send', f, x: 'oi' });
+  assert.equal(s.last(1).t, 'pm'); assert.equal(s.last(1).op, 'sent');
 });
-test('PM is delivered to the target and echoed to the sender, sanitized and muted-aware', () => {
+test('PM is delivered to the target and echoed to the sender, sanitized and muted-aware', async () => {
   const s = setup();
-  s.friends.pm(s.players.get(1), { op: 'send', id: 3, x: '  oi\n\u0000 tudo bem  ' });
+  await s.friends.pm(s.players.get(1), { op: 'send', id: 3, x: '  oi\n\u0000 tudo bem  ' });
   assert.equal(s.last(3).t, 'pm'); assert.equal(s.last(3).x, 'oi   tudo bem'); assert.equal(s.last(3).nm, 'Player 1');
   assert.equal(s.last(1).op, 'sent');
   s.players.get(1).muted = true; const n = s.msgs(3).length;
-  s.friends.pm(s.players.get(1), { op: 'send', id: 3, x: 'spam' });
+  await s.friends.pm(s.players.get(1), { op: 'send', id: 3, x: 'spam' });
   assert.equal(s.msgs(3).length, n);
   s.players.get(1).muted = false;
-  s.friends.pm(s.players.get(1), { op: 'send', id: 1, x: 'eu mesmo' }); assert.equal(s.last(1).op, 'error');
+  await s.friends.pm(s.players.get(1), { op: 'send', id: 1, x: 'eu mesmo' }); assert.equal(s.last(1).op, 'error');
 });
-test('PM is rate limited and unauthorized players are ignored', () => {
+test('PM is rate limited and unauthorized players are ignored', async () => {
   const s = setup();
-  for (let i = 0; i < 6; i++) s.friends.pm(s.players.get(1), { op: 'send', id: 2, x: 'm' + i });
-  const n = s.msgs(2).length; s.friends.pm(s.players.get(1), { op: 'send', id: 2, x: 'extra' });
+  for (let i = 0; i < 6; i++) await s.friends.pm(s.players.get(1), { op: 'send', id: 2, x: 'm' + i });
+  const n = s.msgs(2).length; await s.friends.pm(s.players.get(1), { op: 'send', id: 2, x: 'extra' });
   assert.equal(s.msgs(2).length, n);
   s.players.get(3).auth = false; const before = s.msgs(3).length; s.act(3, 'get');
   assert.equal(s.msgs(3).length, before);
