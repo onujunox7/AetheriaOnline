@@ -882,7 +882,9 @@ const sendTo = (ws, o) => { if (ws.readyState === 1) ws.send(typeof o === 'strin
 const parties = require('./party')({ players: P, send: sendTo,
   authorized: p => !!p.uh && p.economyClient && economicSession(p) && !banOf(p.uh) && !(KICKED.get(p.uh) > Date.now()) });
 const friendsStore = require('./speaker_store')(pgPool, path.join(DATA_DIR, 'graal-friends.json'), message => console.warn(message), 'friends');
+const friendProfile = require('./friend-profile');
 const friends = require('./friends')({ players: P, send: sendTo, online: acc => ACTIVE_ACC.get(acc), save: friendsStore.save,
+  describe: (account, player, full) => friendProfile(ACC[account], economy.peek(account), player, full),
   authorized: p => !!p.uh && p.economyClient && economicSession(p) && !banOf(p.uh) && !(KICKED.get(p.uh) > Date.now()) });
 setInterval(() => friends.tick(), 5000).unref();
 const football = require('./football')({ players: P, send: sendTo, viewPlayer: p => pstate(p),

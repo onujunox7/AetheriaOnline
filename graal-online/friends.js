@@ -3,7 +3,7 @@ const crypto = require('node:crypto');
 
 // Lista de amigos + mensagens privadas (PM). Tudo é decidido pelo servidor:
 // o cliente nunca recebe o id real da conta (acc), só um código público derivado dele.
-module.exports = function createFriends({ players, send, authorized, online, save, now = Date.now }) {
+module.exports = function createFriends({ players, send, authorized, online, save, describe, now = Date.now }) {
   const MAX_FRIENDS = 100, REQ_TTL = 120000, PM_MAX = 200;
   const lists = new Map();      // acc -> Map(acc do amigo -> nome visto por último)
   const requests = new Map();   // acc de quem recebe -> Map(acc de quem pediu -> { nm, until })
@@ -46,11 +46,13 @@ module.exports = function createFriends({ players, send, authorized, online, sav
     const l = mine(p.acc);
     const friends = [...l].map(([acc, nm]) => {
       const o = onlineP(acc);
-      if (o && o.nm && clean(o.nm).slice(0, 24) !== nm) l.set(acc, name(o));
-      return { f: pub(acc), nm: o ? name(o) : nm, on: !!o, id: o ? o.id : null };
+      const detail = describe ? describe(acc, o, false) : {};
+      const label = clean(detail.nm).slice(0, 24) || (o && name(o) !== '?' ? name(o) : nm);
+      if (label !== '?' && label !== nm) l.set(acc, label);
+      return { f: pub(acc), nm: label, on: !!o, id: o ? o.id : null, appearance: detail.appearance, revision: detail.revision };
     }).sort((a, b) => (b.on - a.on) || a.nm.localeCompare(b.nm));
     const reqs = [...(requests.get(p.acc) || [])].map(([from, r]) => ({ f: pub(from), nm: r.nm }));
-    return { op: 'state', friends, requests: reqs, limit: MAX_FRIENDS };
+    return { op: 'state', friends, requests: reqs, limit: MAX_FRIENDS, details: describe ? 1 : 0 };
   }
   const state = p => emit(p, view(p));
   // Avisa os amigos que estão online que alguém entrou ou saiu.
@@ -69,6 +71,16 @@ module.exports = function createFriends({ players, send, authorized, online, sav
     expire();
     const l = mine(p.acc);
     if (m.op === 'get') { if (!p.frOn) { p.frOn = 1; connect(p); } return state(p); }
+    if (m.op === 'profile' && describe) {
+      const acc = byPub(l, String(m.f || ''));
+      if (!acc) return error(p, 'Amigo não encontrado.');
+      const other = onlineP(acc);
+      const detail = describe(acc, other, true);
+      const response = { op: 'profile', f: pub(acc), nm: detail.nm || l.get(acc), on: !!other, id: other ? other.id : null,
+        appearance: detail.appearance, revision: detail.revision, profile: detail.profile, skins: detail.skins };
+      if (Buffer.byteLength(JSON.stringify(response)) > 600000) return error(p, 'Perfil indisponível no momento.');
+      return emit(p, response);
+    }
     if (m.op === 'add') {
       const target = Number.isSafeInteger(m.id) ? players.get(m.id) : null;
       if (!live(target) || target.id === p.id || target.acc === p.acc || target.hid || p.hid) return error(p, 'Jogador indisponível.');
@@ -132,7 +144,7 @@ module.exports = function createFriends({ players, send, authorized, online, sav
     const l = mine(p.acc); const n = name(p);
     // mantém o nome atualizado na lista dos amigos
     let changed = false;
-    for (const [acc, fl] of lists) if (fl.get(p.acc) !== undefined && fl.get(p.acc) !== n) { fl.set(p.acc, n); changed = true; }
+    for (const [acc, fl] of lists) if (n !== '?' && fl.get(p.acc) !== undefined && fl.get(p.acc) !== n) { fl.set(p.acc, n); changed = true; }
     if (changed) persist();
     void l; presence(p);
   }
