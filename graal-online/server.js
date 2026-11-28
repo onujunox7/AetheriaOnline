@@ -801,6 +801,9 @@ const {CombatRewards}=require('./combat-rewards');
 const economy=new Economy(pgPool),rewardWorld=new RewardWorld(path.join(__dirname,'reward-data'));
 const combatRewards=new CombatRewards(economy);
 const economicSession=p=>!!p.acc&&ACTIVE_ACC.get(p.acc)===p&&p.ws.readyState===1;
+const pvp = require('./pvp')({ players: P, authorized: economicSession,
+  send: (player, message) => sendTo(player.ws, message), broadcast: (player, message) => others(player.id, message) });
+setInterval(() => pvp.tick(), 250).unref();
 async function economicRequest(p,m){
  const account=p.acc,authorized=()=>p.acc===account&&economicSession(p);
  const reply=result=>{if(!authorized())return;if(result.state&&!p.itemDrops&&Array.isArray(result.state.drops))result={...result,state:{...result.state,drops:result.state.drops.filter(d=>!d.k)}};sendTo(p.ws,{t:'eco',rid:m.rid,op:m.op,account,...result});};
@@ -1254,6 +1257,13 @@ wss.on('connection', (ws, req) => {
     if (m.t === 'television') { void televisions.handle(p, m).catch(() => sendTo(ws, { t: 'television', op: 'error', message: 'Não foi possível alterar a TV.' })); return }
     if (m.t === 'dungeon') { if(p.ctf||p.ctfQueued)return; if (d.length <= 512) dungeon.handle(p, m); return }
     if (m.t === 'party') { parties.handle(p, m); return }
+    if (m.t === 'pvp') {
+      if (typeof m.enabled === 'boolean' && Date.now() - (p.pvpRequestAt || 0) >= 250) {
+        p.pvpRequestAt = Date.now();
+        pvp.request(p, m.enabled);
+      }
+      return;
+    }
     if (m.t === 'fr') { friends.handle(p, m); return }
     if (m.t === 'pm') { friends.pm(p, m); return }
     if (m.t === 'ctf') { if (d.length <= 512) ctf.handle(p,m); return }
@@ -1427,6 +1437,7 @@ wss.on('connection', (ws, req) => {
         ks: n(m.ks), kb: n(m.kb), ss: n(m.ss), sb: n(m.sb),
         kills: m.kills != null ? n(m.kills) : (p.kl | 0), // abates (o Godot mostra no perfil de quem você abre)
         bc: PFC.get(p.uh) || (/^[0-9a-fA-F]{6}$/.test(m.bc) ? m.bc.toLowerCase() : '') }; // cor das barras do perfil (RRGGBB); antes: sequência de abates / melhor, sequência no sparring / melhor
+      p.pi.spo = Number(pvp.profile(p, !!m.spo));
       if (!p.hid) others(id, Object.assign({ t: 'pi', id }, p.pi)); return;
     }
     if (m.t === 'ph') { // golpe de sparring: só vale se os dois aceitaram e estão perto; o servidor repassa só à vítima
@@ -1442,6 +1453,7 @@ wss.on('connection', (ws, req) => {
         q.hp = Math.max(0, q.hp - SPAR_HIT_DAMAGE);
         q.sparHitUntil = now + PLAYER_HIT_INV_MS;
       }
+      if (!p.spar && Number(m.d) > 0) pvp.hit(p, q);
       q.phFrom = id; q.phT = now;
       sendTo(q.ws, { t: 'ph', from: id, d: p.spar ? SPAR_HIT_DAMAGE : num(m.d, 0, 2000) });
       if (p.spar && q.hp === 0) {
