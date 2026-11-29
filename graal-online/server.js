@@ -935,8 +935,8 @@ setInterval(electHost, 1000);
 /* Glims públicos criados por admin: carteira e coleta são transações do servidor. */
 const DROPS = new Map();
 const groundBroadcast=message=>{for(const p of P.values())if(p.groundDrops)sendTo(p.ws,message);};
-const groundSnapshot=p=>sendTo(p.ws,{t:'dall',a:[...DROPS.values()].filter(d=>d.expires>Date.now()).map(d=>[d.id,d.x,d.y,d.v,d.k||0,0,1])});
-setInterval(()=>{const now=Date.now();for(const [id,drop]of DROPS)if(drop.expires<=now){DROPS.delete(id);groundBroadcast({t:'dp',id});}},5000);
+const groundSnapshot=p=>sendTo(p.ws,{t:'dall',a:[...DROPS.values()].filter(d=>d.expires>Date.now()).map(d=>[d.id,d.x,d.y,d.v,d.k||0,0,1,d.expires])});
+setInterval(()=>{const now=Date.now();for(const [id,drop]of DROPS)if(drop.expires<=now){DROPS.delete(id);groundBroadcast({t:'dp',id});}},250);
 const LOCAL_CHAT_RADIUS = 320;
 function canHearLocal(sender, receiver) {
   if (String(sender.ctf || '') !== String(receiver?.ctf || '')) return false;

@@ -131,9 +131,35 @@ test('monster red reward waits for collection while kill progress is confirmed',
 });
 
 test('expired admin drops cannot be collected after reconnect',async t=>{
+ let clock=Date.now();t.mock.method(Date,'now',()=>clock);
  const economy=new Economy(pool),admin=actor({role:1});
  const {drop}=await economy.adminDrop(admin,{rid:rid(),v:5},()=>true);
- const now=Date.now();t.mock.method(Date,'now',()=>now+600001);
+ assert.equal(drop.expires,clock+15000);
+ clock+=14999;
+ assert.ok((await new Economy(pool).publicDrops()).some(d=>d.id===drop.id));
+ clock++;
  assert.ok(!(await new Economy(pool).publicDrops()).some(d=>d.id===drop.id));
  await assert.rejects(economy.pickup(actor({x:drop.x,y:drop.y}),{rid:rid(),id:drop.id},()=>true),{code:'drop_unavailable'});
+});
+
+test('personal Glims and ammunition expire at fifteen seconds without credit or replay',async t=>{
+ const now=Date.now();let clock=now;t.mock.method(Date,'now',()=>clock);
+ const economy=new Economy(pool),p=actor({itemDrops:true});
+ const {pendingDrop}=require('./economy');
+ const request=rid();
+ const seeded=await economy.transact(p.acc,request,'expiry-fixture',state=>{
+  for(const kind of ['','a','b'])pendingDrop(state,p.x,p.y,1,request,kind);
+ });
+ const ids=seeded.state.drops.map(d=>d.id);
+ assert.ok(seeded.state.drops.every(d=>d.expires===now+15000));
+ clock=now+14999;
+ assert.equal((await new Economy(pool).ensure(p.acc)).drops.length,3);
+ clock=now+15000;
+ assert.equal((await new Economy(pool).ensure(p.acc)).drops.length,0);
+ for(const id of ids)await assert.rejects(economy.pickup(p,{rid:rid(),id},()=>true),{code:'drop_unavailable'});
+ const replay=await economy.transact(p.acc,request,'expiry-fixture',()=>{throw new Error('replayed');});
+ assert.equal(replay.duplicate,true);assert.equal(replay.state.drops.length,0);
+ assert.equal(replay.state.gl,0);assert.equal(replay.state.a,20);assert.equal(replay.state.b,10);
+ const fresh=await economy.transact(p.acc,rid(),'new-drop',state=>pendingDrop(state,p.x,p.y,1,rid()));
+ assert.equal(fresh.state.drops.length,1,'expired drops do not use capacity');
 });

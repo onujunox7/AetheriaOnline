@@ -1,5 +1,6 @@
 'use strict';
 const crypto = require('crypto');
+const DROP_LIFETIME_MS = 15000;
 const looks = require('./custom-looks');
 const HATS = new Set(['hat_01','hat_02','hat_03','hat_04','hat_05']);
 const integer = (v, lo, hi, fallback=0) => Number.isSafeInteger(Number(v)) ? Math.max(lo,Math.min(hi,Number(v))) : fallback;
@@ -45,12 +46,16 @@ function near(p,x,y,r=90){return !!p.ok&&Number.isFinite(x)&&Number.isFinite(y)&
 function groundPosition(p){
  if(!p.ok||p.hp===0||p.in||p.spar||p.football||!Number.isFinite(p.x)||!Number.isFinite(p.y)||p.x<0||p.y<0||p.x>=1664*8||p.y>=2752*8)throw error('invalid_source');
 }
+function expireDrops(state){
+ if(Array.isArray(state.drops))state.drops=state.drops.filter(drop=>Number.isSafeInteger(drop.expires)&&drop.expires>Date.now());
+ return state;
+}
 function pendingDrop(state,x,y,value,rid,kind=''){
  const cap=kind==='a'?60:kind==='b'?30:100000;
  if(!['','a','b'].includes(kind)||!Number.isFinite(x)||!Number.isFinite(y)||x<0||y<0||x>=1664*8||y>=2752*8||!Number.isSafeInteger(value)||value<=0||value>cap)throw error('invalid_reward');
- const drops=state.drops||(state.drops=[]);
+ const drops=expireDrops(state).drops||(state.drops=[]);
  if(drops.length>=300)throw error('capacity');
- const drop={id:'r-'+digest([rid,kind]).slice(0,32),x,y,v:value,k:kind,pop:1};drops.push(drop);return drop;
+ const drop={id:'r-'+digest([rid,kind]).slice(0,32),x,y,v:value,k:kind,pop:1,expires:Date.now()+DROP_LIFETIME_MS};drops.push(drop);return drop;
 }
 function ammunitionLoot(state,p,x,y,rid){
  const roll=crypto.randomInt(100),kind=roll<16?'a':roll<26?'b':'';
@@ -103,7 +108,7 @@ class Economy {
  async ensure(id,seed=legacyState()){
   await this.pool.query('INSERT INTO graal_economy(account_id,state) VALUES($1,$2::jsonb) ON CONFLICT DO NOTHING',[id,JSON.stringify(seed)]);
   await this.pool.query("UPDATE graal_economy SET state=jsonb_set(state,'{looks}',$2::jsonb) WHERE account_id=$1 AND NOT (state ? 'looks')",[id,JSON.stringify(seed.looks||looks.empty())]);
-  const row=await this.pool.query('SELECT state FROM graal_economy WHERE account_id=$1',[id]);return this.remember(id,row.rows[0].state);
+  const row=await this.pool.query('SELECT state FROM graal_economy WHERE account_id=$1',[id]);return this.remember(id,expireDrops(row.rows[0].state));
  }
  async transact(id,rid,fingerprint,mutate,authorized=()=>true){
   if(typeof id!=='string'||!id||typeof rid!=='string'||!/^[a-zA-Z0-9_-]{16,96}$/.test(rid))throw error('invalid_request');
@@ -114,7 +119,7 @@ class Economy {
    await db.query('INSERT INTO graal_economy(account_id,state) VALUES($1,$2::jsonb) ON CONFLICT DO NOTHING',[id,JSON.stringify(legacyState())]);
    const row=await db.query('SELECT state FROM graal_economy WHERE account_id=$1 FOR UPDATE',[id]);
    if(!authorized())throw error('session_changed');
-   const state=row.rows[0].state;
+   const state=expireDrops(row.rows[0].state);
    const receipt=await db.query('SELECT fingerprint,result FROM graal_economy_receipts WHERE account_id=$1 AND request_id=$2',[id,rid]);
    if(receipt.rowCount){if(receipt.rows[0].fingerprint!==fingerprint)throw error('request_conflict');await db.query('COMMIT');return {state:this.remember(id,state),...receipt.rows[0].result,duplicate:true};}
    const result=await mutate(state,db)||{};state.v++;
@@ -221,7 +226,7 @@ class Economy {
    const count=await db.query("SELECT count(*)::int AS n FROM graal_reward_sources WHERE source_id LIKE 'ground:%' AND state->>'taken'='false' AND (state->>'expires')::bigint>$1",[Date.now()]);
    if(count.rows[0].n>=300)throw error('capacity');
    if(!authorized()||![1,2].includes(p.role))throw error('session_changed');
-   const drop={id:'g-'+crypto.randomBytes(16).toString('hex'),x:Math.min(1664*8-8,p.x+24),y:p.y,v:request.v,k:'',taken:false,expires:Date.now()+600000};
+   const drop={id:'g-'+crypto.randomBytes(16).toString('hex'),x:Math.min(1664*8-8,p.x+24),y:p.y,v:request.v,k:'',taken:false,expires:Date.now()+DROP_LIFETIME_MS};
    await db.query('INSERT INTO graal_reward_sources(source_id,state) VALUES($1,$2::jsonb)',['ground:'+drop.id,JSON.stringify(drop)]);
    return {drop,shared:true};
   },authorized);
