@@ -799,6 +799,10 @@ function applyLooks(p,state){
 const {RewardWorld}=require('./reward-world');
 const {CombatRewards}=require('./combat-rewards');
 const economy=new Economy(pgPool),rewardWorld=new RewardWorld(path.join(__dirname,'reward-data'));
+const {Guilds}=require('./guilds');
+const GUILD_CREATE_FEE=process.env.AETHERIA_GUILD_CREATE_FEE===undefined?1000:Number(process.env.AETHERIA_GUILD_CREATE_FEE);
+if(!Number.isSafeInteger(GUILD_CREATE_FEE)||GUILD_CREATE_FEE<0||GUILD_CREATE_FEE>1000000000)throw new Error('AETHERIA_GUILD_CREATE_FEE inválida');
+const guilds=new Guilds(pgPool,economy,{createFee:GUILD_CREATE_FEE});
 const combatRewards=new CombatRewards(economy);
 const economicSession=p=>!!p.acc&&ACTIVE_ACC.get(p.acc)===p&&p.ws.readyState===1;
 const pvp = require('./pvp')({ players: P, authorized: economicSession,
@@ -841,6 +845,23 @@ async function economicRequest(p,m){
   reply({ok:true,...result});
  }catch(e){const safe=new Set(['busy','invalid_request','invalid_png','session_changed','refund_changed','refund_unavailable','invalid_shop','shop_out_of_range','unknown_item','shop_changed','insufficient_glims','already_owned','capacity','invalid_price','not_owned','empty','request_conflict','invalid_source','source_out_of_range','already_open','cooldown','forbidden','drop_unavailable','invalid_reward']);reply({ok:false,code:safe.has(e.code)?e.code:'temporarily_unavailable'});}
  finally{p.ecoBusy=false;}
+}
+async function guildRequest(p,m){
+ const account=p.acc,authorized=()=>economicSession(p)&&p.acc===account;
+ const reply=result=>{if(authorized())sendTo(p.ws,{t:'guild',v:1,rid:typeof m.rid==='string'?m.rid:'',...result});};
+ if(!authorized()||p.guildBusy||!p.economyClient)return;
+ const now=Date.now();if(now-(p.guildWindow||0)>1000){p.guildWindow=now;p.guildCount=0;}if(++p.guildCount>8){reply({op:'error',code:'busy',message:'Tente novamente.'});return;}
+ if(m.v!==1||!['get','create'].includes(m.op)||JSON.stringify(m).length>1024){reply({op:'error',code:'invalid_request',message:'Pedido inválido.'});return;}
+ p.guildBusy=true;
+ try{
+  const eligible=!GID_RE.test(account);
+  const result=m.op==='get'?await guilds.get(account,authorized,id=>ACTIVE_ACC.has(id)):
+   await guilds.create(account,m,authorized,eligible,id=>ACTIVE_ACC.has(id));
+  if(authorized())reply({op:'state',...result,server_time:Date.now()});
+ }catch(e){
+  const safe=new Set(['invalid_request','invalid_name','session_changed','forbidden','already_in_guild','insufficient_glims','request_conflict','name_taken','invalid_fee']);
+  reply({op:'error',code:safe.has(e.code)?e.code:'temporarily_unavailable',message:'Guilda não atualizada.'});
+ }finally{p.guildBusy=false;}
 }
 function applySv(p, d) { // grava na conta o progresso enviado pelo navegador
   const a = p.acc && ACC[p.acc];
@@ -1225,6 +1246,7 @@ wss.on('connection', (ws, req) => {
     let m; try { m = JSON.parse(d) } catch (e) { return }
     if (!m || typeof m !== 'object') return;
     if(m.t==='fish'){if(p.ctf||p.ctfQueued)return;if(d.length<=512)fishing.handle(p,m);return;}
+    if(m.t==='guild'){guildRequest(p,m).catch(()=>{});return;}
     if (m.t === 'eco') {
       if (p.football && ['consume', 'hit', 'bush', 'chest'].includes(m.op)) {
         sendTo(ws, { t: 'eco', rid: m.rid, op: m.op, account: p.acc, ok: false, code: 'busy' }); return;
@@ -1566,7 +1588,7 @@ setInterval(() => {
   }
 }, 500); // sincronização completa (limpeza de quem saiu); o movimento vai por 'pu', na hora
 
-Promise.all([initConfigDB().then(initHistoryDB), initAccountsDB(), initSpawnsDB(), initPfDB(), initNpcsDB(), initRolesDB(), privateMessages.init()]).then(()=>speakerStore.load()).then(data=>speakers.restore(data)).then(()=>televisionStore.load()).then(data=>televisions.restore(data)).then(()=>friendsStore.load()).then(data=>friends.restore(data)).then(()=>economy.init(ACC)).then(()=>combatRewards.init()).then(()=>economy.publicDrops()).then(drops=>{for(const drop of drops)DROPS.set(drop.id,drop);}).then(() => {
+Promise.all([initConfigDB().then(initHistoryDB), initAccountsDB(), initSpawnsDB(), initPfDB(), initNpcsDB(), initRolesDB(), privateMessages.init(), guilds.init()]).then(()=>speakerStore.load()).then(data=>speakers.restore(data)).then(()=>televisionStore.load()).then(data=>televisions.restore(data)).then(()=>friendsStore.load()).then(data=>friends.restore(data)).then(()=>economy.init(ACC)).then(()=>combatRewards.init()).then(()=>economy.publicDrops()).then(drops=>{for(const drop of drops)DROPS.set(drop.id,drop);}).then(() => {
   srv.listen(PORT, () => {
     console.log('Graal Online em http://localhost:' + PORT);
     if (!ADMIN) console.log('AVISO: ADMIN_TOKEN não definido — só o localhost consegue salvar edições no servidor.');
