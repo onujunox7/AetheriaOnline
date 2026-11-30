@@ -851,15 +851,28 @@ async function guildRequest(p,m){
  const reply=result=>{if(authorized())sendTo(p.ws,{t:'guild',v:1,rid:typeof m.rid==='string'?m.rid:'',...result});};
  if(!authorized()||p.guildBusy||!p.economyClient)return;
  const now=Date.now();if(now-(p.guildWindow||0)>1000){p.guildWindow=now;p.guildCount=0;}if(++p.guildCount>8){reply({op:'error',code:'busy',message:'Tente novamente.'});return;}
- if(m.v!==1||!['get','create'].includes(m.op)||JSON.stringify(m).length>1024){reply({op:'error',code:'invalid_request',message:'Pedido inválido.'});return;}
+ const allowedOps=['get','create','invite','accept','decline','leave','kick','role_set','transfer','disband'];
+ if(m.v!==1||!allowedOps.includes(m.op)||JSON.stringify(m).length>2048){reply({op:'error',code:'invalid_request',message:'Pedido inválido.'});return;}
  p.guildBusy=true;
  try{
   const eligible=!GID_RE.test(account);
-  const result=m.op==='get'?await guilds.get(account,authorized,id=>ACTIVE_ACC.has(id)):
-   await guilds.create(account,m,authorized,eligible,id=>ACTIVE_ACC.has(id));
+  const isOnline=id=>ACTIVE_ACC.has(id);
+  let result;
+  switch(m.op){
+   case 'get':result=await guilds.get(account,authorized,isOnline);break;
+   case 'create':result=await guilds.create(account,m,authorized,eligible,isOnline);break;
+   case 'invite':result=await guilds.invite(account,m,authorized,isOnline);break;
+   case 'accept':result=await guilds.accept(account,m,authorized,isOnline);break;
+   case 'decline':result=await guilds.decline(account,m,authorized);break;
+   case 'leave':result=await guilds.leave(account,authorized,isOnline);break;
+   case 'kick':result=await guilds.kick(account,m,authorized,isOnline);break;
+   case 'role_set':result=await guilds.roleSet(account,m,authorized,isOnline);break;
+   case 'transfer':result=await guilds.transfer(account,m,authorized,isOnline);break;
+   case 'disband':result=await guilds.disband(account,authorized);break;
+  }
   if(authorized())reply({op:'state',...result,server_time:Date.now()});
  }catch(e){
-  const safe=new Set(['invalid_request','invalid_name','session_changed','forbidden','already_in_guild','insufficient_glims','request_conflict','name_taken','invalid_fee']);
+  const safe=new Set(['invalid_request','invalid_name','session_changed','forbidden','already_in_guild','insufficient_glims','request_conflict','name_taken','invalid_fee','not_in_guild','insufficient_role','cannot_invite_self','target_already_in_guild','target_already_invited','guild_full','invite_not_found','invite_not_for_you','invite_expired','cannot_kick_self','member_not_found','cannot_kick_leader','officer_cannot_kick_officer','cannot_change_own_role','cannot_change_leader_role','cannot_transfer_to_self','leader_must_transfer_first','not_guild_leader']);
   reply({op:'error',code:safe.has(e.code)?e.code:'temporarily_unavailable',message:'Guilda não atualizada.'});
  }finally{p.guildBusy=false;}
 }
