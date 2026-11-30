@@ -6,7 +6,7 @@ const HATS = new Set(['hat_01','hat_02','hat_03','hat_04','hat_05']);
 const integer = (v, lo, hi, fallback=0) => Number.isSafeInteger(Number(v)) ? Math.max(lo,Math.min(hi,Number(v))) : fallback;
 const parse = (v, fallback={}) => { try { const d=typeof v==='string'?JSON.parse(v):v; return d && typeof d==='object'?d:fallback; } catch { return fallback; } };
 const error = code => Object.assign(new Error(code), {code});
-const digest = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const BALLOON_GIFT = true; /* TESTE DO BALAO: todo mundo recebe o item. Troque para false (e reinicie) quando o balao for so da loja; quem ja recebeu fica com ele. */ const digest = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const QUESTS=[['kill',5,30,40],['chest',3,30,50],['elite',1,60,100],['mon',6,70,120],['kill',15,80,150]];
 function questEvent(state,kind){
  const progress=state.quest||(state.quest={i:0,n:0}),quest=QUESTS[progress.i];
@@ -20,7 +20,7 @@ function legacyState(data={}) {
  const hats=Array.isArray(raw)?[...new Set(raw.filter(x=>HATS.has(x)))]:[];
  const quest=parse(sv.q);
  const bag={}; for(const [k,v] of Object.entries(parse(data.graal_npc_bag_v1)).slice(0,500)) if(k.length<=100&&k!=='__proto__') bag[k]=integer(v,0,99999);
- return {v:0, gl:integer(sv.gl,0,1000000000), lvl:integer(sv.lvl,1,999,1), exp:integer(sv.exp,0,99), kills:integer(sv.kills,0,1000000000), hats, hat:hats.includes(data.graal_hat_equip)?data.graal_hat_equip:'', mount:data.graal_mount_owned==='1', bag,
+ return {v:0, gl:integer(sv.gl,0,1000000000), lvl:integer(sv.lvl,1,999,1), exp:integer(sv.exp,0,99), kills:integer(sv.kills,0,1000000000), hats, hat:hats.includes(data.graal_hat_equip)?data.graal_hat_equip:'', mount:data.graal_mount_owned==='1', balloon:data.graal_balloon_owned==='1', bag,
   pot:integer(sv.pot,0,9,1), up:integer(sv.up,0,5), b:integer(ammo.b,0,99999,10), a:integer(ammo.a,0,99999,20), chests:[],quest:{i:integer(quest.i,0,QUESTS.length),n:integer(quest.n,0,15)}, looks:looks.legacy(data)};
 }
 function accountData(data, state) {
@@ -29,12 +29,12 @@ function accountData(data, state) {
  out.graal_classic_save_v1=JSON.stringify({...sv,gl:state.gl,pot:state.pot,up:state.up,lvl:state.lvl,exp:state.exp,kills:state.kills,q:state.quest});
  out.graal_classic_zelda_v1=JSON.stringify({...parse(out.graal_classic_zelda_v1),b:state.b,a:state.a});
  out.graal_hats_owned=JSON.stringify(state.hats);out.graal_hat_equip=state.hat;
- out.graal_mount_owned=state.mount?'1':'0';out.graal_npc_bag_v1=JSON.stringify(state.bag);
+ out.graal_mount_owned=state.mount?'1':'0';out.graal_balloon_owned=state.balloon?'1':'0';out.graal_npc_bag_v1=JSON.stringify(state.bag);
  return out;
 }
 function protectSave(out, previous) {
  delete out.graal_custom_v1; delete out.graal_headbuy_v1;
- for(const k of ['graal_hats_owned','graal_hat_equip','graal_mount_owned','graal_npc_bag_v1','graal_classic_zelda_v1']) delete out[k];
+ for(const k of ['graal_hats_owned','graal_hat_equip','graal_mount_owned','graal_balloon_owned','graal_npc_bag_v1','graal_classic_zelda_v1']) delete out[k];
  if(typeof out.graal_classic_save_v1==='string'){
   const next=parse(out.graal_classic_save_v1), old=parse(previous.graal_classic_save_v1);
   for(const k of ['gl','pot','up','lvl','exp','kills','q']) next[k]=old[k]??(k==='lvl'?1:k==='q'?{i:0,n:0}:0);
@@ -78,6 +78,7 @@ function buy(state,item,p){
  switch(item.t){
  case 'hat': if(!HATS.has(item.id))throw error('unknown_item');if(state.hats.includes(item.id))throw error('already_owned');state.hats.push(item.id);break;
  case 'mount':if(state.mount)throw error('already_owned');state.mount=true;break;
+ case 'balloon':if(state.balloon)throw error('already_owned');state.balloon=true;break;
  case 'sword':if(state.up>=5)throw error('capacity');state.up++;break;
  case 'pot':if(state.pot>=9)throw error('capacity');state.pot=Math.min(9,state.pot+q);break;
  case 'bomb':if(state.b>=30)throw error('capacity');state.b=Math.min(30,state.b+q);break;
@@ -103,7 +104,7 @@ class Economy {
   // Migration reads only existing persisted accounts, once, before accepting connections.
   for(const account of Object.values(accounts)) await this.ensure(account.id,legacyState(account.data));
  }
- remember(id,state){const old=this.cache.get(id);if(!old||old.v<=state.v)this.cache.set(id,state);return state;}
+ remember(id,state){if(BALLOON_GIFT)state.balloon=true;const old=this.cache.get(id);if(!old||old.v<=state.v)this.cache.set(id,state);return state;}
  peek(id){return this.cache.get(id);}
  async ensure(id,seed=legacyState()){
   await this.pool.query('INSERT INTO graal_economy(account_id,state) VALUES($1,$2::jsonb) ON CONFLICT DO NOTHING',[id,JSON.stringify(seed)]);
