@@ -803,6 +803,38 @@ const {Guilds}=require('./guilds');
 const GUILD_CREATE_FEE=process.env.AETHERIA_GUILD_CREATE_FEE===undefined?1000:Number(process.env.AETHERIA_GUILD_CREATE_FEE);
 if(!Number.isSafeInteger(GUILD_CREATE_FEE)||GUILD_CREATE_FEE<0||GUILD_CREATE_FEE>1000000000)throw new Error('AETHERIA_GUILD_CREATE_FEE inválida');
 const guilds=new Guilds(pgPool,economy,{createFee:GUILD_CREATE_FEE});
+const {Territories}=require('./territories');
+const territories=new Territories({pool:pgPool,players:P,send:(player,message)=>sendTo(player.ws,message),
+ authorized:player=>economicSession(player),credit:(account,amount,rid,authorized)=>economy.credit(account,amount,rid,authorized),
+ log:message=>console.error('[territorios] '+message)});
+// Guilda e tag do jogador vêm do banco (nunca do cliente) e ficam no player: pstate envia `gt`, territórios usam guildId/gn.
+async function refreshGuild(p){
+ if(!p)return;
+ const account=p.acc;
+ if(!account||GID_RE.test(account)){p.guildId=null;p.gt='';p.gn='';return;}
+ try{
+  const g=await guilds.playerGuild(account);
+  if(p.acc!==account)return;
+  p.guildId=g?g.id:null;p.gt=g?g.tag:'';p.gn=g?g.name:'';
+ }catch(e){console.error('[guildas] refreshGuild: '+e.message);}
+}
+// Quando a guilda muda: relê guilda/tag dos afetados, avisa os outros jogadores (nick) e empurra o estado (inclusive convite pendente).
+guilds.onChange=accounts=>{
+ (async()=>{
+  const isOnline=id=>ACTIVE_ACC.has(id);
+  for(const account of accounts){
+   const p=ACTIVE_ACC.get(account);
+   if(!p||p.ws.readyState!==1)continue;
+   await refreshGuild(p);
+   if(p.ok&&!p.hid)othersSame(p,JSON.stringify({t:'pu',p:pstate(p)}));
+   try{
+    const state=await guilds.snapshot(account,isOnline);
+    if(economicSession(p)&&p.acc===account)sendTo(p.ws,{t:'guild',v:1,rid:'',op:'state',...state,server_time:Date.now()});
+   }catch(e){console.error('[guildas] push: '+e.message);}
+  }
+  await territories.guildChanged();
+ })().catch(e=>console.error('[guildas] onChange: '+e.message));
+};
 const combatRewards=new CombatRewards(economy);
 const economicSession=p=>!!p.acc&&ACTIVE_ACC.get(p.acc)===p&&p.ws.readyState===1;
 const pvp = require('./pvp')({ players: P, authorized: economicSession,
@@ -851,14 +883,20 @@ async function guildRequest(p,m){
  const reply=result=>{if(authorized())sendTo(p.ws,{t:'guild',v:1,rid:typeof m.rid==='string'?m.rid:'',...result});};
  if(!authorized()||p.guildBusy||!p.economyClient)return;
  const now=Date.now();if(now-(p.guildWindow||0)>1000){p.guildWindow=now;p.guildCount=0;}if(++p.guildCount>8){reply({op:'error',code:'busy',message:'Tente novamente.'});return;}
- const allowedOps=['get','create','invite','accept','decline','leave','kick','role_set','transfer','disband'];
+ const allowedOps=['get','create','invite','accept','decline','leave','kick','role_set','transfer','disband','tag_set'];
  if(m.v!==1||!allowedOps.includes(m.op)||JSON.stringify(m).length>2048){reply({op:'error',code:'invalid_request',message:'Pedido inválido.'});return;}
  p.guildBusy=true;
  try{
   const eligible=!GID_RE.test(account);
   const isOnline=id=>ACTIVE_ACC.has(id);
+  if(m.op==='invite'&&m.target_sid!==undefined){ // o cliente só conhece o id de sessão do outro jogador: o servidor resolve a conta
+   const target=Number.isSafeInteger(m.target_sid)?P.get(m.target_sid):null;
+   if(!target||!target.ok||!target.acc||GID_RE.test(target.acc)||target.acc===account||ACTIVE_ACC.get(target.acc)!==target)throw Object.assign(new Error('target_not_found'),{code:'target_not_found'});
+   m={...m,target_id:target.acc};
+  }
   let result;
   switch(m.op){
+   case 'tag_set':result=await guilds.tagSet(account,m,authorized,isOnline);break;
    case 'get':result=await guilds.get(account,authorized,isOnline);break;
    case 'create':result=await guilds.create(account,m,authorized,eligible,isOnline);break;
    case 'invite':result=await guilds.invite(account,m,authorized,isOnline);break;
@@ -872,7 +910,7 @@ async function guildRequest(p,m){
   }
   if(authorized())reply({op:'state',...result,server_time:Date.now()});
  }catch(e){
-  const safe=new Set(['invalid_request','invalid_name','session_changed','forbidden','already_in_guild','insufficient_glims','request_conflict','name_taken','invalid_fee','not_in_guild','insufficient_role','cannot_invite_self','target_already_in_guild','target_already_invited','guild_full','invite_not_found','invite_not_for_you','invite_expired','cannot_kick_self','member_not_found','cannot_kick_leader','officer_cannot_kick_officer','cannot_change_own_role','cannot_change_leader_role','cannot_transfer_to_self','leader_must_transfer_first','not_guild_leader']);
+  const safe=new Set(['invalid_request','invalid_name','session_changed','forbidden','already_in_guild','insufficient_glims','request_conflict','name_taken','invalid_fee','not_in_guild','insufficient_role','cannot_invite_self','target_already_in_guild','target_already_invited','guild_full','invite_not_found','invite_not_for_you','invite_expired','cannot_kick_self','member_not_found','cannot_kick_leader','officer_cannot_kick_officer','cannot_change_own_role','cannot_change_leader_role','cannot_transfer_to_self','leader_must_transfer_first','not_guild_leader','invalid_tag','tag_taken','target_not_found']);
   reply({op:'error',code:safe.has(e.code)?e.code:'temporarily_unavailable',message:'Guilda não atualizada.'});
  }finally{p.guildBusy=false;}
 }
@@ -1260,6 +1298,7 @@ wss.on('connection', (ws, req) => {
     if (!m || typeof m !== 'object') return;
     if(m.t==='fish'){if(p.ctf||p.ctfQueued)return;if(d.length<=512)fishing.handle(p,m);return;}
     if(m.t==='guild'){guildRequest(p,m).catch(()=>{});return;}
+    if(m.t==='terr'){if(d.length<=256)territories.handle(p,m);return;}
     if (m.t === 'eco') {
       if (p.football && ['consume', 'hit', 'bush', 'chest'].includes(m.op)) {
         sendTo(ws, { t: 'eco', rid: m.rid, op: m.op, account: p.acc, ok: false, code: 'busy' }); return;
@@ -1275,6 +1314,7 @@ wss.on('connection', (ws, req) => {
       p.itemDrops=p.groundDrops&&m.item_drops===1;
       p.fishingClient=m.fishing===1;
       p.capabilitiesReady=true;
+      refreshGuild(p).catch(()=>{});
       if(p.groundDrops)groundSnapshot(p);
       if(p.fishingClient)fishing.sync(p);
       // Feature negotiation applies to signed accounts too; only guest identity needs hashing.
@@ -1591,7 +1631,7 @@ function normAn(a) {
   return m[1] + '_' + (/^[0-3]$/.test(m[2]) ? AN_DIR[+m[2]] : m[2]);
 }
 
-const pstate = p => ({ id: p.id, ct: p.ct, ak: p.ak, ad: p.ad, x: p.x, y: p.y, nm: p.nm, an: p.an, al: p.al, b: p.b, h: p.h, s: p.s, sw: p.sw, mt: p.mt | 0, bl: p.bl | 0, bp: p.bl === 2 ? p.bp : undefined, ba: p.bl === 1 ? (p.ba | 0) : undefined, bw: p.bl === 1 && p.bw ? 1 : undefined, bx: p.bl === 1 && p.bw ? p.bx : undefined, by: p.bl === 1 && p.bw ? p.by : undefined, r: p.role, tp: p.ty | 0, lv: p.lv, hp: p.hp, hm: p.hm, kl: p.kl, ctf: p.ctf || undefined, cy: p.cy | 0, ac: p.ac | 0, fl: p.fl | 0, hb: p.hb | 0, hs: p.heavySword || '', hw: p.hw | 0, in: p.in ? 1 : undefined, ix: p.in ? p.ix : undefined, iy: p.in ? p.iy : undefined, ia: p.in ? p.ia : undefined });
+const pstate = p => ({ id: p.id, ct: p.ct, ak: p.ak, ad: p.ad, x: p.x, y: p.y, nm: p.nm, gt: p.gt || undefined, an: p.an, al: p.al, b: p.b, h: p.h, s: p.s, sw: p.sw, mt: p.mt | 0, bl: p.bl | 0, bp: p.bl === 2 ? p.bp : undefined, ba: p.bl === 1 ? (p.ba | 0) : undefined, bw: p.bl === 1 && p.bw ? 1 : undefined, bx: p.bl === 1 && p.bw ? p.bx : undefined, by: p.bl === 1 && p.bw ? p.by : undefined, r: p.role, tp: p.ty | 0, lv: p.lv, hp: p.hp, hm: p.hm, kl: p.kl, ctf: p.ctf || undefined, cy: p.cy | 0, ac: p.ac | 0, fl: p.fl | 0, hb: p.hb | 0, hs: p.heavySword || '', hw: p.hw | 0, in: p.in ? 1 : undefined, ix: p.in ? p.ix : undefined, iy: p.in ? p.iy : undefined, ia: p.in ? p.ia : undefined });
 setInterval(() => {
   for (const c of wss.clients) {
     const self = P.get(c.pid);
@@ -1601,7 +1641,7 @@ setInterval(() => {
   }
 }, 500); // sincronização completa (limpeza de quem saiu); o movimento vai por 'pu', na hora
 
-Promise.all([initConfigDB().then(initHistoryDB), initAccountsDB(), initSpawnsDB(), initPfDB(), initNpcsDB(), initRolesDB(), privateMessages.init(), guilds.init()]).then(()=>speakerStore.load()).then(data=>speakers.restore(data)).then(()=>televisionStore.load()).then(data=>televisions.restore(data)).then(()=>friendsStore.load()).then(data=>friends.restore(data)).then(()=>economy.init(ACC)).then(()=>combatRewards.init()).then(()=>economy.publicDrops()).then(drops=>{for(const drop of drops)DROPS.set(drop.id,drop);}).then(() => {
+Promise.all([initConfigDB().then(initHistoryDB), initAccountsDB(), initSpawnsDB(), initPfDB(), initNpcsDB(), initRolesDB(), privateMessages.init(), guilds.init()]).then(()=>territories.init()).then(()=>{setInterval(()=>{try{territories.tick();}catch(e){console.error('[territorios] tick: '+e.message);}},1000).unref();}).then(()=>speakerStore.load()).then(data=>speakers.restore(data)).then(()=>televisionStore.load()).then(data=>televisions.restore(data)).then(()=>friendsStore.load()).then(data=>friends.restore(data)).then(()=>economy.init(ACC)).then(()=>combatRewards.init()).then(()=>economy.publicDrops()).then(drops=>{for(const drop of drops)DROPS.set(drop.id,drop);}).then(() => {
   srv.listen(PORT, () => {
     console.log('Graal Online em http://localhost:' + PORT);
     if (!ADMIN) console.log('AVISO: ADMIN_TOKEN não definido — só o localhost consegue salvar edições no servidor.');

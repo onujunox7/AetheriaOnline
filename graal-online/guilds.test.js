@@ -17,15 +17,14 @@ function seedAccounts(economy, accounts) {
   return Promise.all(accounts.map(id => economy.transact(id, crypto.randomBytes(16).toString('hex'), 'seed-'+id, s=>{s.gl=1000;})));
 }
 
-function cleanup(pool, accounts, createdIds) {
-  return Promise.all([
+async function cleanup(pool, accounts, createdIds) {
+  try{await Promise.all([
     pool.query('DELETE FROM graal_economy_receipts WHERE account_id=ANY($1::text[])',[accounts]),
     pool.query('DELETE FROM graal_economy WHERE account_id=ANY($1::text[])',[accounts]),
     pool.query('DELETE FROM graal_guild_invites WHERE target_id=ANY($1::text[])',[accounts]),
     pool.query('DELETE FROM graal_guild_members WHERE account_id=ANY($1::text[])',[accounts]),
-    createdIds.length ? pool.query('DELETE FROM graal_guilds WHERE id=ANY($1::uuid[])',[createdIds]) : Promise.resolve(),
-    pool.end()
-  ]);
+    createdIds.length ? pool.query('DELETE FROM graal_guilds WHERE id=ANY($1::uuid[])',[createdIds]) : Promise.resolve()
+  ]);}finally{await pool.end();}
 }
 
 test('guild persistence, atomic fee, idempotency, authorization and concurrency', {skip:!dbUrl}, async t=>{
@@ -99,7 +98,7 @@ test('guild invite, accept, decline', {skip:!dbUrl}, async t=>{
  try{
   await seedAccounts(economy, accounts);
   // Create guild with leader
-  const createResult=await guilds.create(accounts[0],{rid:crypto.randomBytes(16).toString('hex'),name:`InviteGuild ${suffix}`},authorized,true);
+  const createResult=await guilds.create(accounts[0],{rid:crypto.randomBytes(16).toString('hex'),name:`InviteGuild ${suffix.slice(0,8)}`},authorized,true);
   createdIds.push(createResult.guild.id);
   const leader=accounts[0];
   const officer=accounts[1];
@@ -156,6 +155,7 @@ test('guild invite, accept, decline', {skip:!dbUrl}, async t=>{
    await assert.rejects(guilds.accept(target,{rid:crypto.randomBytes(16).toString('hex'),invitation_id:crypto.randomUUID()},authorized,isOnline),{code:'invite_not_found'});
   });
   await t.test('accept: rejects invite not for you',async()=>{
+   await pool.query('DELETE FROM graal_guild_invites WHERE target_id=$1',[target]);
    await guilds.invite(leader,{rid:crypto.randomBytes(16).toString('hex'),target_id:target},authorized,isOnline);
    const invite=await pool.query('SELECT id FROM graal_guild_invites WHERE target_id=$1',[target]);
    const inviteId=invite.rows[0].id;
@@ -164,6 +164,7 @@ test('guild invite, accept, decline', {skip:!dbUrl}, async t=>{
    await guilds.decline(target,{rid:crypto.randomBytes(16).toString('hex'),invitation_id:inviteId},authorized);
   });
   await t.test('accept: rejects expired invite',async()=>{
+   await pool.query('DELETE FROM graal_guild_invites WHERE target_id=$1',[target]);
    const inviteId=crypto.randomUUID();
    const past=new Date(Date.now()-1000).toISOString();
    await pool.query('INSERT INTO graal_guild_invites(id,guild_id,inviter_id,target_id,expires_at) VALUES($1,$2,$3,$4,$5)',[inviteId,createdIds[0],leader,target,past]);
@@ -177,6 +178,7 @@ test('guild invite, accept, decline', {skip:!dbUrl}, async t=>{
    await pool.query('DELETE FROM graal_guild_invites WHERE id=$1',[inviteId]);
   });
   await t.test('accept: succeeds and adds member',async()=>{
+   await pool.query('DELETE FROM graal_guild_invites WHERE target_id=$1',[target]);
    await guilds.invite(leader,{rid:crypto.randomBytes(16).toString('hex'),target_id:target},authorized,isOnline);
    const invite=await pool.query('SELECT id FROM graal_guild_invites WHERE target_id=$1',[target]);
    const inviteId=invite.rows[0].id;
@@ -195,6 +197,7 @@ test('guild invite, accept, decline', {skip:!dbUrl}, async t=>{
    await assert.rejects(guilds.decline(target,{rid:crypto.randomBytes(16).toString('hex'),invitation_id:crypto.randomUUID()},authorized),{code:'invite_not_found'});
   });
   await t.test('decline: rejects invite not for you',async()=>{
+   await pool.query('DELETE FROM graal_guild_invites WHERE target_id=$1',[other]);
    await guilds.invite(leader,{rid:crypto.randomBytes(16).toString('hex'),target_id:other},authorized,isOnline);
    const invite=await pool.query('SELECT id FROM graal_guild_invites WHERE target_id=$1',[other]);
    const inviteId=invite.rows[0].id;
@@ -202,6 +205,7 @@ test('guild invite, accept, decline', {skip:!dbUrl}, async t=>{
    await guilds.decline(other,{rid:crypto.randomBytes(16).toString('hex'),invitation_id:inviteId},authorized);
   });
   await t.test('decline: succeeds and removes invite',async()=>{
+   await pool.query('DELETE FROM graal_guild_invites WHERE target_id=$1',[member]);
    await guilds.invite(leader,{rid:crypto.randomBytes(16).toString('hex'),target_id:member},authorized,isOnline);
    const invite=await pool.query('SELECT id FROM graal_guild_invites WHERE target_id=$1',[member]);
    const inviteId=invite.rows[0].id;
@@ -234,7 +238,7 @@ test('guild leave', {skip:!dbUrl}, async t=>{
   const outsider=accounts[3];
 
   // Create guild with leader and member
-  const createResult=await guilds.create(leader,{rid:crypto.randomBytes(16).toString('hex'),name:`LeaveGuild ${suffix}`},authorized,true);
+  const createResult=await guilds.create(leader,{rid:crypto.randomBytes(16).toString('hex'),name:`LeaveGuild ${suffix.slice(0,8)}`},authorized,true);
   createdIds.push(createResult.guild.id);
   await guilds.invite(leader,{rid:crypto.randomBytes(16).toString('hex'),target_id:member},authorized,isOnline);
   let invite=await pool.query('SELECT id FROM graal_guild_invites WHERE target_id=$1',[member]);
@@ -288,7 +292,7 @@ test('guild kick, role_set, transfer, disband', {skip:!dbUrl}, async t=>{
   const outsider=accounts[5];
 
   // Create guild with leader, officer, member, target, other
-  const createResult=await guilds.create(leader,{rid:crypto.randomBytes(16).toString('hex'),name:`KickGuild ${suffix}`},authorized,true);
+  const createResult=await guilds.create(leader,{rid:crypto.randomBytes(16).toString('hex'),name:`KickGuild ${suffix.slice(0,8)}`},authorized,true);
   createdIds.push(createResult.guild.id);
   // invite officer
   await guilds.invite(leader,{rid:crypto.randomBytes(16).toString('hex'),target_id:officer},authorized,isOnline);
@@ -329,7 +333,12 @@ test('guild kick, role_set, transfer, disband', {skip:!dbUrl}, async t=>{
    await assert.rejects(guilds.kick(officer,{rid:crypto.randomBytes(16).toString('hex'),member_id:leader},authorized,isOnline),{code:'cannot_kick_leader'});
   });
   await t.test('kick: officer cannot kick officer',async()=>{
-   await assert.rejects(guilds.kick(officer,{rid:crypto.randomBytes(16).toString('hex'),member_id:officer},authorized,isOnline),{code:'officer_cannot_kick_officer'});
+   await guilds.roleSet(leader,{rid:crypto.randomBytes(16).toString('hex'),member_id:other,role:'officer'},authorized,isOnline);
+   try{
+    await assert.rejects(guilds.kick(officer,{rid:crypto.randomBytes(16).toString('hex'),member_id:other},authorized,isOnline),{code:'officer_cannot_kick_officer'});
+   }finally{
+    await guilds.roleSet(leader,{rid:crypto.randomBytes(16).toString('hex'),member_id:other,role:'member'},authorized,isOnline);
+   }
   });
   await t.test('kick: leader can kick member',async()=>{
    const result=await guilds.kick(leader,{rid:crypto.randomBytes(16).toString('hex'),member_id:target},authorized,isOnline);
@@ -421,6 +430,68 @@ test('guild kick, role_set, transfer, disband', {skip:!dbUrl}, async t=>{
    createdIds.pop();
   });
 
+ }finally{
+  await cleanup(pool, accounts, createdIds);
+ }
+});
+
+test('guild tag_set', {skip:!dbUrl}, async t=>{
+ const pool=new Pool({connectionString:dbUrl,max:6});
+ const economy=new Economy(pool),guilds=new Guilds(pool,economy,{createFee:100});
+ const suffix=crypto.randomBytes(8).toString('hex');
+ const accounts=makeAccounts(suffix, 4, 'tag-test');
+ const createdIds=[];
+ await economy.init({});await guilds.init();
+ await pool.query('CREATE TABLE IF NOT EXISTS graal_accounts(discord_id TEXT PRIMARY KEY,name TEXT NOT NULL)');
+ const authorized=()=>true;
+ const isOnline=id=>false;
+ const rid=()=>crypto.randomBytes(16).toString('hex');
+ const tagOf=async id=>(await pool.query('SELECT tag FROM graal_guilds WHERE id=$1',[id])).rows[0].tag;
+ try{
+  await seedAccounts(economy, accounts);
+  const [leaderA,member,leaderB,outsider]=accounts;
+  const a=await guilds.create(leaderA,{rid:rid(),name:`TagA ${suffix.slice(0,8)}`},authorized,true);
+  createdIds.push(a.guild.id);
+  const b=await guilds.create(leaderB,{rid:rid(),name:`TagB ${suffix.slice(0,8)}`},authorized,true);
+  createdIds.push(b.guild.id);
+  await guilds.invite(leaderA,{rid:rid(),target_id:member},authorized,isOnline);
+  const inv=await pool.query('SELECT id FROM graal_guild_invites WHERE target_id=$1',[member]);
+  await guilds.accept(member,{rid:rid(),invitation_id:inv.rows[0].id},authorized,isOnline);
+  const unique=suffix.slice(0,4).toUpperCase();
+
+  await t.test('tag_set: rejects invalid tags',async()=>{
+   for(const bad of ['A','TOOLONG','!!','',null,undefined,123]){
+    await assert.rejects(guilds.tagSet(leaderA,{rid:rid(),tag:bad},authorized,isOnline),{code:'invalid_tag'},`tag ${String(bad)}`);
+   }
+  });
+  await t.test('tag_set: rejects invalid request',async()=>{
+   await assert.rejects(guilds.tagSet(leaderA,{tag:unique},authorized,isOnline),{code:'invalid_request'});
+  });
+  await t.test('tag_set: rejects non-member',async()=>{
+   await assert.rejects(guilds.tagSet(outsider,{rid:rid(),tag:unique},authorized,isOnline),{code:'not_in_guild'});
+  });
+  await t.test('tag_set: rejects non-leader',async()=>{
+   const before=await tagOf(a.guild.id);
+   await assert.rejects(guilds.tagSet(member,{rid:rid(),tag:unique},authorized,isOnline),e=>typeof e.code==='string'&&e.code!=='');
+   assert.equal(await tagOf(a.guild.id),before);
+  });
+  await t.test('tag_set: rejects when session changed',async()=>{
+   await assert.rejects(guilds.tagSet(leaderA,{rid:rid(),tag:unique},()=>false,isOnline),{code:'session_changed'});
+  });
+  await t.test('tag_set: leader sets tag, normalized to uppercase',async()=>{
+   const result=await guilds.tagSet(leaderA,{rid:rid(),tag:unique.toLowerCase()},authorized,isOnline);
+   assert.equal(result.tag_changed.tag,unique);
+   assert.equal(await tagOf(a.guild.id),unique);
+  });
+  await t.test('tag_set: same guild can set its own tag again',async()=>{
+   const result=await guilds.tagSet(leaderA,{rid:rid(),tag:unique},authorized,isOnline);
+   assert.equal(result.tag_changed.tag,unique);
+  });
+  await t.test('tag_set: other guild cannot take a used tag',async()=>{
+   const before=await tagOf(b.guild.id);
+   await assert.rejects(guilds.tagSet(leaderB,{rid:rid(),tag:unique},authorized,isOnline),{code:'tag_taken'});
+   assert.equal(await tagOf(b.guild.id),before);
+  });
  }finally{
   await cleanup(pool, accounts, createdIds);
  }
