@@ -1428,7 +1428,7 @@ wss.on('connection', (ws, req) => {
     if (m.t === 'mp') { // monstro bateu em jogador remoto: vai só para a vítima
       if (p.id !== HOST) return;
       const now = Date.now(); if (now - (p.mpW || 0) > 1000) { p.mpW = now; p.mpN = 0 } if (++p.mpN > 120) return;
-      const v = P.get(m.pid | 0); if (v && v !== p && !v.spar && !v.football) sendTo(v.ws, { t: 'mp', dk: num(m.dk, 0, 20), mpd: m.mpd === 1 ? 1 : 0 }); return;
+      const v = P.get(m.pid | 0); if (v && v !== p && !v.spar && !v.football && !balloonAloft(v)) sendTo(v.ws, { t: 'mp', dk: num(m.dk, 0, 20), mpd: m.mpd === 1 ? 1 : 0 }); return;
     }
     if (m.t === 'pi') { // perfil público: título, status, contadores, sparring, gênero, aniversário, idioma, país e sequências (muda de vez em quando)
       if (d.length > 1200) return;
@@ -1447,7 +1447,7 @@ wss.on('connection', (ws, req) => {
     if (m.t === 'ph') { // golpe de sparring: só vale se os dois aceitaram e estão perto; o servidor repassa só à vítima
       if (p.football || p.ctf) return;
       const now = Date.now(); if (now - (p.phW || 0) > 1000) { p.phW = now; p.phN = 0 } if (++p.phN > 8) return;
-      const q = P.get(m.to | 0); if (!q || q === p || p.hid || q.hid || q.football) return;
+      const q = P.get(m.to | 0); if (!q || q === p || p.hid || q.hid || q.football || balloonAloft(q)) return;
       if (p.sparPending || q.sparPending) return; if (p.spar || q.spar) { const match = SPAR_MATCHES.get(String(p.spar || '')); if (!p.spar || p.spar !== q.spar || !match || !match.players.includes(q.id)) return }
       else if (!p.pi || !p.pi.spo || !q.pi || !q.pi.spo) return;
       if (!!p.in !== !!q.in) return; // um dentro de casa e o outro fora: não se alcançam
@@ -1539,6 +1539,13 @@ function balloonMode(p, m) {
   return 0;
 }
 const AN_DIR = ['Up', 'Left', 'Down', 'Right'];
+/* dentro de um balão no alto (piloto com ba=1, ou passageiro de um piloto com ba=1): monstros e golpes de jogadores não alcançam */
+function balloonAloft(q) {
+  if (!q) return false;
+  if (q.bl === 1) return q.ba === 1;
+  if (q.bl === 2) { const o = P.get(q.bp | 0); return !!o && o.bl === 1 && o.ba === 1; }
+  return false;
+}
 function normAn(a) {
   const m = /^(Idle|Run|Attack|Jump)_([0-3]|Up|Left|Down|Right)$/.exec(a);
   if (!m) return 'Idle_Down';
