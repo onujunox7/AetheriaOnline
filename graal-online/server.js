@@ -884,6 +884,8 @@ const num = (v, lo, hi) => Math.max(lo, Math.min(hi, +v || 0));
 const sendTo = (ws, o) => { if (ws.readyState === 1) ws.send(typeof o === 'string' ? o : JSON.stringify(o)) };
 const parties = require('./party')({ players: P, send: sendTo,
   authorized: p => !!p.uh && p.economyClient && economicSession(p) && !banOf(p.uh) && !(KICKED.get(p.uh) > Date.now()) });
+const trades = require('./trade')({ players: P, send: sendTo, economy,
+  authorized: p => !!p.uh && p.economyClient && economicSession(p) && !banOf(p.uh) && !(KICKED.get(p.uh) > Date.now()) });
 const balloonInvites = require('./balloon-invites')({ players: P, send: sendTo,
   authorized: p => !!p.uh && p.economyClient && economicSession(p) && !banOf(p.uh) && !(KICKED.get(p.uh) > Date.now()) });
 setInterval(() => balloonInvites.tick(), 1000).unref();
@@ -915,6 +917,7 @@ const ctf = require('./capture-flag')({players:P,send:sendTo,viewPlayer:p=>pstat
   authorized:p=>!!p.uh&&p.economyClient&&economicSession(p)&&!banOf(p.uh)&&!(KICKED.get(p.uh)>Date.now())});
 setInterval(()=>ctf.tick(),50).unref();
 setInterval(() => parties.tick(), 1000).unref();
+setInterval(() => trades.tick(), 1000).unref();
 const dungeon = require('./dungeons')({ players: P, send: sendTo, getCombatState: p => economy.peek(p.acc),
   blocksMove: (p,from,to) => speakers.blocksMove(p,from,to) || televisions.blocksMove(p,from,to),
   authorized: p => !!p.uh && p.economyClient && economicSession(p) && !banOf(p.uh) && !(KICKED.get(p.uh) > Date.now()) });
@@ -1146,7 +1149,7 @@ function requestSpar(p, join) {
 function setHidden(p, h, sp) {
   removeSparQueue(p.id);
   if (p.spar) finishSpar(p.spar, 0, 'cancelled');
-  if (h || sp) parties.disconnect(p.id);
+  if (h || sp) { parties.disconnect(p.id); trades.disconnect(p.id); }
   const was = !!p.hid; p.hid = (h || sp) ? 1 : 0; p.spec = sp ? 1 : 0;
   if (p.hid && !was) others(p.id, { t: 'l', id: p.id });          // some da tela de todo mundo
   else if (!p.hid && was) {                                        // volta a aparecer: reenvia skin/equipamento/perfil/posição
@@ -1260,6 +1263,7 @@ wss.on('connection', (ws, req) => {
     if (m.t === 'television') { void televisions.handle(p, m).catch(() => sendTo(ws, { t: 'television', op: 'error', message: 'Não foi possível alterar a TV.' })); return }
     if (m.t === 'dungeon') { if(p.ctf||p.ctfQueued)return; if (d.length <= 512) dungeon.handle(p, m); return }
     if (m.t === 'party') { parties.handle(p, m); return }
+    if (m.t === 'trade') { void trades.handle(p, m).catch(() => {}); return }
     if (m.t === 'binv') { balloonInvites.handle(p, m); return }
     if (m.t === 'pvp') {
       if (typeof m.enabled === 'boolean' && Date.now() - (p.pvpRequestAt || 0) >= 250) {
@@ -1519,7 +1523,7 @@ wss.on('connection', (ws, req) => {
       wss.clients.forEach(c => { if (!local || c.pid === id || canHearLocal(p, P.get(c.pid))) sendTo(c, out) });
     }
   });
-  ws.on('close', () => { fishing.disconnect(id); football.disconnect(id); ctf.disconnect(id); parties.disconnect(id); friends.disconnect(p); removeSparQueue(id); if (p.sparPending) cancelSparCountdown(p.sparPending); if (p.spar) finishSpar(p.spar, 0, 'disconnect'); if (p.svTm) clearTimeout(p.svTm); if (p.svD) { applySv(p, p.svD); p.svD = null } savePosOnLeave(p); if (p.acc && ACC[p.acc] && accDirty.has(String(p.acc))) saveACC(p.acc); /* saiu: grava a posição final no banco já, sem esperar o ciclo lento */ if (p.acc && ACTIVE_ACC.get(p.acc) === p) ACTIVE_ACC.delete(p.acc); { const g = p.gid, a = g && ACC[g]; if (a && !ACTIVE_ACC.has(g) && !accDirty.has(g) && !Object.keys(a.data || {}).length) delete ACC[g] } P.delete(id); others(id, { t: 'l', id }); if (id === HOST) electHost(); /* drops públicos persistem até coleta/expiração */ });
+  ws.on('close', () => { fishing.disconnect(id); football.disconnect(id); ctf.disconnect(id); parties.disconnect(id); trades.disconnect(id); friends.disconnect(p); removeSparQueue(id); if (p.sparPending) cancelSparCountdown(p.sparPending); if (p.spar) finishSpar(p.spar, 0, 'disconnect'); if (p.svTm) clearTimeout(p.svTm); if (p.svD) { applySv(p, p.svD); p.svD = null } savePosOnLeave(p); if (p.acc && ACC[p.acc] && accDirty.has(String(p.acc))) saveACC(p.acc); /* saiu: grava a posição final no banco já, sem esperar o ciclo lento */ if (p.acc && ACTIVE_ACC.get(p.acc) === p) ACTIVE_ACC.delete(p.acc); { const g = p.gid, a = g && ACC[g]; if (a && !ACTIVE_ACC.has(g) && !accDirty.has(g) && !Object.keys(a.data || {}).length) delete ACC[g] } P.delete(id); others(id, { t: 'l', id }); if (id === HOST) electHost(); /* drops públicos persistem até coleta/expiração */ });
   ws.on('error', () => { });
 });
 

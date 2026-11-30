@@ -237,5 +237,52 @@ class Economy {
   return rows.rows.map(row=>row.state);
  }
  async credit(id,amount,rid,authorized){if(!Number.isSafeInteger(amount)||amount<0||amount>100000)throw error('invalid_reward');return this.transact(id,rid,digest(['credit',amount]),s=>{s.gl=Math.min(1000000000,s.gl+amount);},authorized);}
+ async trade(idA,idB,offerA,offerB,authorizedA=()=>true,authorizedB=()=>true){
+  if(typeof idA!=='string'||!idA||typeof idB!=='string'||!idB||idA===idB)throw error('invalid_trade');
+  if(!authorizedA()||!authorizedB())throw error('session_changed');
+  const db=await this.pool.connect();
+  try{
+   await db.query('BEGIN');await db.query("SET LOCAL lock_timeout = '5s'");await db.query("SET LOCAL statement_timeout = '8s'");
+   const order=idA<idB?[idA,idB]:[idB,idA];
+   for(const accId of order)await db.query('INSERT INTO graal_economy(account_id,state) VALUES($1,$2::jsonb) ON CONFLICT DO NOTHING',[accId,JSON.stringify(legacyState())]);
+   const rows={};
+   for(const accId of order){
+    const r=await db.query('SELECT state FROM graal_economy WHERE account_id=$1 FOR UPDATE',[accId]);
+    rows[accId]=expireDrops(r.rows[0].state);
+   }
+   if(!authorizedA()||!authorizedB())throw error('session_changed');
+   const sA=rows[idA],sB=rows[idB];
+   const fishCnt=(fMap,k)=>typeof fMap?.[k]==='object'&&fMap[k]?integer(fMap[k].count,0,999999):integer(fMap?.[k],0,999999);
+   const addFish=(fMap,k,delta)=>{
+    const cur=fMap[k],next=Math.max(0,fishCnt(fMap,k)+delta);
+    if(next<=0){delete fMap[k];return;}
+    fMap[k]=cur&&typeof cur==='object'?{...cur,count:next}:{count:next,best_g:0};
+   };
+   const check=(s,o)=>{
+    if(integer(o.gl,0,1000000000)>integer(s.gl,0,1000000000))throw error('insufficient_glims');
+    const ownedH=new Set(Array.isArray(s.hats)?s.hats:[]);
+    for(const h of (o.hats||[]))if(!HATS.has(h)||!ownedH.has(h))throw error('not_owned');
+    for(const [k,v] of Object.entries(o.fish||{}))if(integer(v,0,999999)>fishCnt(s.fish,k))throw error('not_owned');
+   };
+   check(sA,offerA);check(sB,offerB);
+   const glA=integer(offerA.gl,0,1000000000),glB=integer(offerB.gl,0,1000000000);
+   sA.gl=Math.min(1000000000,sA.gl-glA+glB);
+   sB.gl=Math.min(1000000000,sB.gl-glB+glA);
+   const hA=new Set(Array.isArray(sA.hats)?sA.hats:[]),hB=new Set(Array.isArray(sB.hats)?sB.hats:[]);
+   for(const h of (offerA.hats||[])){hA.delete(h);hB.add(h);}
+   for(const h of (offerB.hats||[])){hB.delete(h);hA.add(h);}
+   sA.hats=[...hA];sB.hats=[...hB];
+   if(sA.hat&&!hA.has(sA.hat))sA.hat='';
+   if(sB.hat&&!hB.has(sB.hat))sB.hat='';
+   sA.fish=sA.fish||{};sB.fish=sB.fish||{};
+   for(const [k,v] of Object.entries(offerA.fish||{})){const n=integer(v,0,999999);if(n>0){addFish(sA.fish,k,-n);addFish(sB.fish,k,n);}}
+   for(const [k,v] of Object.entries(offerB.fish||{})){const n=integer(v,0,999999);if(n>0){addFish(sB.fish,k,-n);addFish(sA.fish,k,n);}}
+   sA.v++;sB.v++;
+   await db.query('UPDATE graal_economy SET state=$2::jsonb,updated_at=now() WHERE account_id=$1',[idA,JSON.stringify(sA)]);
+   await db.query('UPDATE graal_economy SET state=$2::jsonb,updated_at=now() WHERE account_id=$1',[idB,JSON.stringify(sB)]);
+   await db.query('COMMIT');
+   return {stateA:this.remember(idA,sA),stateB:this.remember(idB,sB)};
+  }catch(e){await db.query('ROLLBACK').catch(()=>{});throw e;}finally{db.release();}
+ }
 }
 module.exports={Economy,legacyState,accountData,protectSave,merchant,offers,buy,near,digest,error,HATS,questEvent,pendingDrop,ammunitionLoot};
