@@ -1521,7 +1521,7 @@ wss.on('connection', (ws, req) => {
 
 /* animação do jogador: aceita direção por nome (Run_Down, clientes antigos) ou número 0-3 (Run_2) e guarda SEMPRE por nome,
    que é o que todos os clientes (antigos e novos) sabem desenhar. Antes, o nome era descartado e virava Idle_2: o amigo deslizava parado. */
-/* balão de voo livre: só o dono (conta com o item comprado) pilota; qualquer um pode ser passageiro de um piloto válido, até 6 por balão. */
+/* balão de voo livre: só o dono (conta com o item comprado) pilota; qualquer um pode ser passageiro de um piloto válido, até 7 por balão (8 pessoas com o piloto). */
 function balloonMode(p, m) {
   if (m.bl === 1) return economy.peek(p.acc)?.balloon && !p.mt && !p.spar && !p.in && !p.football && !p.ctf && p.hp !== 0 ? 1 : 0;
   if (m.bl === 2) {
@@ -1529,7 +1529,7 @@ function balloonMode(p, m) {
     if (!q || q === p || !q.ok || q.bl !== 1 || p.in || p.spar) return 0;
     let crew = 0;
     for (const o of P.values()) if (o !== p && o.bl === 2 && o.bp === q.id) crew++;
-    return crew < 6 ? 2 : 0;
+    return crew < 7 ? 2 : 0;
   }
   return 0;
 }
