@@ -33,7 +33,7 @@ async function fixture() {
   };
   const football = createFootball({ players, send, viewPlayer: pstate, authorized: p => p.allowed });
   const ctf = require('./capture-flag')({players,send,viewPlayer:pstate,authorized:p=>p.allowed});
-  const sameLine = source.split('\n').find(line => line.startsWith('const othersSame ='));
+  const sameLine = source.split('\n').filter(line => line.startsWith('const sparSpace =') || line.startsWith('const sameVisibleSpace =') || line.startsWith('const othersSame =')).join('\n');
   let nextId = 1;
   server.on('connection', ws => {
     const id = nextId++;
@@ -196,5 +196,25 @@ if (require.main === module && (process.argv.includes('--serve') || process.argv
     assert.equal(blue.last('end').x, 6705);
     await waitFor(() => red.last('state')?.phase === 'finished');
     assert.equal(red.last('state').winner, 1);
+  });
+
+  test('sword hand/back choice is relayed and legacy packets default to hand', { timeout: 5000 }, async t => {
+    const f = await fixture();
+    t.after(() => f.close());
+    const sender = await f.connect();
+    const observer = await f.connect();
+    const expectCarry = async (hb, legacy = false) => {
+      const before = observer.messages.length;
+      const update = { t: 'u', x: 6705, y: 17104, nm: 'Carrier', an: 'Idle_Down', al: 1,
+        lv: 1, hp: 60, hm: 60, hs: 'tsword', hw: 0 };
+      if (!legacy) update.hb = hb;
+      sender.send(update);
+      const packet = await waitFor(() => observer.messages.slice(before).find(m => m.t === 'pu' && m.p.id === sender.id && m.p.hs === 'tsword'));
+      assert.equal(packet.p.hb, hb, legacy ? 'clients without hb show the sword in hand' : 'carry choice changed');
+    };
+    await expectCarry(1);
+    await expectCarry(0);
+    await expectCarry(1);
+    await expectCarry(0, true);
   });
 }
