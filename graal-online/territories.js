@@ -7,7 +7,9 @@ const crypto = require('crypto');
 
 const TICK_MS = 1000;
 const CAPTURE_POINTS = 300;          // pontos para tomar um território
-const MAX_RATE = 10;                 // pontos/s: conta no máximo 10 membros da guilda dentro da zona
+const HIT_POINTS = 15;               // pontos por golpe na bandeira (300 / 15 = 20 golpes para capturar)
+const HIT_INTERVAL_MS = 350;         // um golpe válido por jogador a cada 350 ms
+const HIT_RANGE = 56;                // distância máxima do jogador até o pé da bandeira
 const DEFEND_RATE = 5;               // pontos/s que o dono tira do progresso do atacante
 const DECAY_RATE = 1;                // pontos/s perdidos quando ninguém está capturando
 const SHIELD_MS = 10 * 60 * 1000;    // depois de capturado, o território fica protegido
@@ -57,8 +59,10 @@ class Territories {
     }
   }
 
+  /* Dentro de casa não vale, exceto dentro da torre DESTE território (p.tw = id, mandado pelo cliente junto com in:1):
+     nesse caso x,y continuam sendo a porta da torre, que fica dentro da zona e do alcance do golpe. */
   _eligible(p, state) {
-    if (!p || !p.ok || p.hid || p.in || p.hp === 0 || p.football || p.ctf || p.spar || p.bl || !p.guildId) return false;
+    if (!p || !p.ok || p.hid || (p.in && p.tw !== state.def.id) || p.hp === 0 || p.football || p.ctf || p.spar || p.bl || !p.guildId) return false;
     if (!Number.isFinite(p.x) || !Number.isFinite(p.y) || !this.authorized(p)) return false;
     return Math.hypot(p.x - state.def.x, p.y - state.def.y) <= state.def.r;
   }
@@ -71,7 +75,7 @@ class Territories {
     this._publish(now);
   }
 
-  _step(state, dt, now) {
+  _groups(state) {
     const groups = new Map();
     for (const p of this.players.values()) {
       if (!this._eligible(p, state)) continue;
@@ -79,12 +83,16 @@ class Territories {
       if (!group) { group = { id: p.guildId, tag: p.gt || '', name: p.gn || '', members: [] }; groups.set(p.guildId, group); }
       group.members.push(p);
     }
+    return groups;
+  }
+
+  _step(state, dt, now) {
+    const groups = this._groups(state);
     state.present = [...groups.values()].reduce((sum, group) => sum + group.members.length, 0);
     state.contested = groups.size > 1;
     if (state.contested) return; // duas guildas na zona: nada avança
 
     const group = groups.size === 1 ? [...groups.values()][0] : null;
-    const shielded = state.ownerId && now < state.shieldUntil;
     if (!group) { // ninguém na zona: o progresso do atacante vai caindo devagar
       if (state.progress > 0) {
         state.progress = Math.max(0, state.progress - DECAY_RATE * dt);
@@ -99,10 +107,26 @@ class Territories {
       }
       return;
     }
-    if (shielded) return; // protegido após a última captura
+    // Atacante dentro da zona só segura o progresso (não cai). Quem sobe a barra é o golpe na bandeira: ver hit().
+  }
+
+  /* Golpe na bandeira ({t:'terr',v:1,op:'hit',id}). O servidor confere guilda, distância, escudo, disputa e ritmo. */
+  hit(p, m) {
+    const state = this.states.get(String(m.id || ''));
+    if (!state) return;
+    const now = this.now();
+    if (now - (p.terrHitAt || 0) < HIT_INTERVAL_MS) return;
+    p.terrHitAt = now;
+    if (!this._eligible(p, state)) return;
+    if (Math.hypot(p.x - state.def.x, p.y - state.def.y) > HIT_RANGE) return;
+    const groups = this._groups(state);
+    if (groups.size > 1) return;                        // duas guildas na zona: bandeira travada
+    const group = groups.get(p.guildId);
+    if (!group || group.id === state.ownerId) return;   // o dono não bate na própria bandeira
+    if (state.ownerId && now < state.shieldUntil) return; // protegido após a última captura
     if (state.attackerId && state.attackerId !== group.id) { // outra guilda assume o ataque: zera o anterior primeiro
-      state.progress = Math.max(0, state.progress - DEFEND_RATE * dt);
-      if (state.progress > 0) return;
+      state.progress = Math.max(0, state.progress - HIT_POINTS);
+      if (state.progress > 0) { this._publish(now); return; }
       state.attackerId = null;
     }
     if (!state.attackerId) {
@@ -112,8 +136,9 @@ class Territories {
         this._notifyGuild(state.ownerId, { kind: 'attacked', territory: state.def.id, name: state.def.name, guild_tag: group.tag, guild_name: group.name });
       }
     }
-    state.progress = Math.min(CAPTURE_POINTS, state.progress + Math.min(MAX_RATE, group.members.length) * dt);
+    state.progress = Math.min(CAPTURE_POINTS, state.progress + HIT_POINTS);
     if (state.progress >= CAPTURE_POINTS) this._capture(state, group, now);
+    this._publish(now);
   }
 
   _capture(state, group, now) {
@@ -167,7 +192,9 @@ class Territories {
   }
 
   handle(p, m) {
-    if (!m || m.v !== 1 || m.op !== 'get' || !this.authorized(p)) return;
+    if (!m || m.v !== 1 || !this.authorized(p)) return;
+    if (m.op === 'hit') { this.hit(p, m); return; }
+    if (m.op !== 'get') return;
     const now = this.now();
     if (now - (p.terrWindow || 0) > 1000) { p.terrWindow = now; p.terrCount = 0; }
     if (++p.terrCount > 4) return;
@@ -188,4 +215,4 @@ class Territories {
   }
 }
 
-module.exports = { Territories, DEFAULT_TERRITORIES, CAPTURE_POINTS, SHIELD_MS };
+module.exports = { Territories, DEFAULT_TERRITORIES, CAPTURE_POINTS, SHIELD_MS, HIT_POINTS, HIT_INTERVAL_MS, HIT_RANGE };

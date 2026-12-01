@@ -1,0 +1,726 @@
+'use strict';
+
+// Basquete online em times (3x3 por padrão). O servidor simula jogadores, bola, cestas e cronômetro.
+// As coordenadas da quadra ficam no espaço do interior onde a partida acontece (court).
+// As partidas marcam p.football com o id da partida: os guardas de movimento, visibilidade e Spar
+// que já tratam o futebol também isolam o jogador no basquete.
+
+const COURT = Object.freeze({ x: 0, y: 0, w: 480, h: 288 });
+const TEAM_SIZE = 3;
+const STEP = 50;
+const DURATION = 240000;
+const TARGET = 21;            // vence quem chegar primeiro a este placar
+const RADIUS = 4;             // raio da bola
+const BODY = 6;               // raio do corpo do jogador
+const SPEED = 110;
+const DRIBBLE_SPEED = SPEED * 0.85;
+const HOOP_INSET = 24;        // distância da cesta até a linha de fundo
+const ARC = 118;              // a partir desta distância da cesta, o arremesso vale 3
+const SHOT_RANGE = 210;       // alcance máximo do arremesso
+const SHOT_SPEED = 260;       // px/s de deslocamento horizontal do arremesso
+const SHOT_PEAK = 30;         // altura visual máxima do arremesso
+const PASS_SPEED = 300;
+const PASS_LOCK = 350;        // quem passa ou arremessa não recupera a bola imediatamente
+const PASS_ASSIST = 0.82;     // cosseno do cone de ajuste automático para um companheiro (~35°)
+const PICKUP_SPEED = 340;     // bola mais rápida que isso passa direto
+const PICKUP_REACH = BODY + RADIUS + 1;
+const HOLD_OFFSET = 9;        // a bola fica à frente do corpo de quem a segura
+const STEAL_COOLDOWN = 600;   // proteção depois de pegar a bola
+const BOUNCE = 0.5;
+const DAMP = 0.9;             // amortecimento proporcional à velocidade (1/s)
+const DRAG = 30;              // atrito constante (px/s²)
+const SUBSTEPS = 4;
+const SPAWN = [0, -64, 64, -112, 112];
+const BOT_SPEED = 0.8;        // os bots do treino correm a 80% da velocidade de um jogador
+const BOT_HOLD = 650;         // tempo mínimo com a bola antes de o bot passar ou arremessar
+const BOT_SHOT = 128;         // distância até a cesta em que o bot arremessa quando está livre
+
+const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
+
+module.exports = function createBasketball({ players, send, authorized, viewPlayer, blocksMove = () => false, now = Date.now,
+  random = Math.random, court = COURT, interior = false, canEnter = interior ? (p => !!p.in) : (p => !p.in), conflict = () => false }) {
+  const queue = new Map();
+  const matches = new Map();
+  const members = new Map();
+  const rates = new Map();
+  let nextId = 1;
+  let nextBot = 0;
+  let queueUntil = 0;
+
+  const centerX = court.x + court.w / 2;
+  const centerY = court.y + court.h / 2;
+  // hoops[team] é a cesta que o time ataca: o time 0 ataca a direita e o time 1 a esquerda.
+  const hoops = [{ x: court.x + court.w - HOOP_INSET, y: centerY }, { x: court.x + HOOP_INSET, y: centerY }];
+
+  // Com interior = true a partida acontece dentro de um lugar: a posição real fica em ix/iy/ia (y sem o OFF_Y do cliente)
+  // e x/y continuam sendo a porta de entrada. Fora de interior, a posição é x/y/an no mundo aberto.
+  const at = p => (interior ? { x: p.ix, y: p.iy } : { x: p.x, y: p.y });
+  const anim = (p, an) => { if (interior) p.ia = an; else p.an = an; };
+  const put = (p, x, y) => {
+    if (interior) { p.ix = x; p.iy = y; if (p.il) { p.il.x = x; p.il.y = y; } } else { p.x = x; p.y = y; }
+  };
+  const capture = p => (interior ? { ix: p.ix, iy: p.iy, ia: p.ia, il: p.il ? { ...p.il } : null } : { x: p.x, y: p.y, an: p.an });
+
+  const live = p => !!p && players.get(p.id) === p && p.ws.readyState === 1 && authorized(p);
+  const eligible = p => live(p) && p.ok && !p.hid && canEnter(p) && !p.football && !p.spar && !p.sparPending && !p.ctf && !p.ctfQueued &&
+    !conflict(p) && !p.mt && !p.cy && p.hp > 0 && Number.isFinite(at(p).x) && Number.isFinite(at(p).y);
+  const emit = (p, data) => { if (p && p.ws.readyState === 1) send(p.ws, { t: 'basketball', ...data }); };
+  const error = (p, message) => emit(p, { op: 'error', message });
+  const notice = (p, message) => emit(p, { op: 'notice', message });
+
+  function freeSlot(entries, team, exclude) {
+    const used = new Set([...entries].filter(([id, entry]) => id !== exclude && entry.team === team).map(([, entry]) => entry.slot));
+    for (let slot = 0; slot < TEAM_SIZE; slot++) if (!used.has(slot)) return slot;
+    return -1;
+  }
+
+  function queuePacket(id) {
+    const lineups = [[], []];
+    for (const [memberId, choice] of queue) lineups[choice.team].push({ id: memberId, nm: String(players.get(memberId)?.nm || 'Jogador'), ...choice });
+    const choice = queue.get(id);
+    return { op: 'queue', size: TEAM_SIZE, lineups, count: queue.size, starts: Math.max(0, queueUntil - now()),
+      joined: !!choice, team: choice ? choice.team : -1, slot: choice ? choice.slot : -1 };
+  }
+
+  function queueState() {
+    const teams = new Set([...queue.values()].map(choice => choice.team));
+    if (teams.size < 2) queueUntil = 0;
+    else if (!queueUntil) queueUntil = now() + 10000;
+    for (const id of queue.keys()) emit(players.get(id), queuePacket(id));
+  }
+
+  function roster(match) {
+    const owner = match.practice ? players.get(match.owner) : null;
+    const list = [];
+    for (const entry of match.entries.values()) {
+      if (entry.bot) {
+        // Bot do treino: aparece como um jogador comum, com a aparência de quem treina e o nome "Bot N".
+        if (owner) list.push({ ...viewPlayer(owner), id: entry.id, nm: entry.nm, an: entry.an, ia: entry.an, mt: 0, bl: 0, bp: undefined,
+          ba: undefined, bw: undefined, bx: undefined, by: undefined, r: undefined, ctf: undefined, cy: 0, x: entry.x, y: entry.y,
+          team: entry.team, slot: entry.slot, ack: 0 });
+        continue;
+      }
+      const p = players.get(entry.id);
+      if (p) list.push({ ...viewPlayer(p), x: entry.x, y: entry.y, team: entry.team, slot: entry.slot, ack: entry.ack });
+    }
+    return list;
+  }
+
+  function ballZ(match) {
+    if (!match.shot) return 0;
+    const progress = clamp((now() - match.shot.t0) / match.shot.dur, 0, 1);
+    return Math.round(Math.sin(Math.PI * progress) * SHOT_PEAK * 10) / 10;
+  }
+
+  function state(match) {
+    const time = now();
+    return {
+      op: 'state', match: match.id, movement: 1, round: match.round, phase: match.phase,
+      court, hoops, arc: ARC, target: TARGET, score: [...match.score], holder: match.holder,
+      remaining: match.ends ? Math.max(0, match.ends - time) : DURATION,
+      wait: Math.max(0, match.until - time), ball: { x: match.ball.x, y: match.ball.y, z: ballZ(match) },
+      bv: { x: Math.round(match.ball.vx * 10) / 10, y: Math.round(match.ball.vy * 10) / 10 },
+      shot: match.shot ? { team: match.shot.team, points: match.shot.points, from: match.shot.from, to: match.shot.to,
+        elapsed: time - match.shot.t0, dur: match.shot.dur } : null,
+      players: roster(match), reason: match.reason || '', winner: match.winner ?? -1
+    };
+  }
+
+  function snapshot(match) {
+    const data = state(match);
+    for (const entry of match.entries.values()) {
+      const p = players.get(entry.id);
+      const rtt = p && p.ws && Number.isFinite(p.ws.pingMs) ? Math.min(600, Math.max(0, Math.round(p.ws.pingMs))) : 0;
+      emit(p, { ...data, rtt });
+    }
+    match.sent = now();
+  }
+
+  function give(match, entry) {
+    match.holder = entry.id;
+    match.ball.vx = 0;
+    match.ball.vy = 0;
+    match.lock = null;
+    entry.pickedAt = now();
+    holdBall(match);
+  }
+
+  function holdBall(match) {
+    const entry = match.entries.get(match.holder);
+    if (!entry) { match.holder = 0; return false; }
+    match.ball.x = entry.x + entry.fx * HOLD_OFFSET;
+    match.ball.y = entry.y + entry.fy * HOLD_OFFSET;
+    match.ball.vx = 0;
+    match.ball.vy = 0;
+    return true;
+  }
+
+  // Reposiciona todos e entrega a bola ao primeiro jogador do time que tem a posse.
+  function reset(match, possession) {
+    match.holder = 0;
+    match.shot = null;
+    match.lock = null;
+    match.contacts = new Set();
+    match.round = (match.round || 0) + 1;
+    match.possession = possession;
+    for (const entry of match.entries.values()) {
+      const depth = 70 + (entry.slot > 0 ? 24 : 0);
+      entry.x = centerX + (entry.team === 0 ? -depth : depth);
+      entry.y = centerY + (SPAWN[entry.slot] ?? 0);
+      entry.fx = entry.team === 0 ? 1 : -1;
+      entry.fy = 0;
+      entry.dx = 0;
+      entry.dy = 0;
+      entry.inputAt = 0;
+      entry.inputs = [];
+      entry.received = 0;
+      entry.ack = 0;
+      entry.sequenced = false;
+      entry.pending = null;
+      entry.pickedAt = -Infinity;
+      const p = players.get(entry.id);
+      entry.an = entry.team === 0 ? 'Idle_Right' : 'Idle_Left';
+      entry.actAt = 0;
+      if (p) { put(p, entry.x, entry.y); anim(p, entry.an); }
+    }
+    match.ball = { x: centerX, y: centerY, vx: 0, vy: 0 };
+    const starter = [...match.entries.values()].filter(entry => entry.team === possession).sort((a, b) => a.slot - b.slot)[0];
+    if (starter) give(match, starter);
+  }
+
+  function start(ids) {
+    const match = { id: 'basketball-' + nextId++, entries: new Map(), score: [0, 0], phase: 'tipoff', until: now() + 3000,
+      ends: 0, stepped: now(), sent: 0, possession: 0 };
+    for (const id of ids) {
+      const p = players.get(id);
+      const choice = queue.get(id);
+      if (!p || !choice) continue;
+      queue.delete(id);
+      match.entries.set(id, { id, team: choice.team, slot: choice.slot, back: capture(p) });
+      members.set(id, match);
+      p.football = match.id;
+    }
+    matches.set(match.id, match);
+    reset(match, 0);
+    snapshot(match);
+    queueUntil = 0;
+    queueState();
+  }
+
+  // Treino: o jogador entra sozinho no time escolhido e os bots completam os dois times. Começa na hora e acaba
+  // quando o jogador sai (os bots não contam como jogadores reais).
+  function practice(p, team) {
+    if (queue.delete(p.id)) queueState();
+    const match = { id: 'basketball-' + nextId++, entries: new Map(), score: [0, 0], phase: 'tipoff', until: now() + 3000,
+      ends: 0, stepped: now(), sent: 0, possession: team, practice: true, owner: p.id };
+    match.entries.set(p.id, { id: p.id, team, slot: 0, back: capture(p) });
+    members.set(p.id, match);
+    p.football = match.id;
+    let number = 0;
+    for (let side = 0; side < 2; side++) {
+      for (let slot = side === team ? 1 : 0; slot < TEAM_SIZE; slot++) {
+        const id = --nextBot;
+        match.entries.set(id, { id, team: side, slot, bot: true, nm: 'Bot ' + (++number), back: null });
+      }
+    }
+    matches.set(match.id, match);
+    reset(match, team);
+    snapshot(match);
+  }
+
+  function finish(match, reason, winner) {
+    if (match.phase === 'finished') return;
+    match.phase = 'finished';
+    match.holder = 0;
+    match.shot = null;
+    match.reason = reason;
+    match.winner = winner;
+    match.until = now() + 4000;
+    snapshot(match);
+  }
+
+  function returnPlayer(match, entry, reason) {
+    const p = players.get(entry.id);
+    if (match.holder === entry.id) {
+      match.holder = 0;
+      match.lock = { id: entry.id, until: now() + PASS_LOCK };
+    }
+    members.delete(entry.id);
+    match.entries.delete(entry.id);
+    if (!p) return;
+    delete p.football;
+    Object.assign(p, entry.back);
+    p.uT = now();
+    emit(p, { op: 'end', reason, x: p.x, y: p.y, ix: interior ? p.ix : undefined, iy: interior ? p.iy : undefined,
+      score: [...match.score], winner: match.winner ?? -1 });
+  }
+
+  function leave(id, reason = 'leave') {
+    const p = players.get(id);
+    const queued = queue.delete(id);
+    if (queued) queueState();
+    const match = members.get(id);
+    if (!match) { emit(p, queuePacket(id)); return; }
+    returnPlayer(match, match.entries.get(id), reason);
+    if (match.practice) {
+      // Treino: sem o jogador não há partida. Os bots saem junto.
+      for (const entry of [...match.entries.values()]) returnPlayer(match, entry, reason);
+      matches.delete(match.id);
+      return;
+    }
+    if (!match.entries.size) { matches.delete(match.id); return; }
+    const teams = [0, 0];
+    for (const entry of match.entries.values()) teams[entry.team]++;
+    if (!teams[0] || !teams[1]) finish(match, 'forfeit', teams[0] ? 0 : 1);
+    else {
+      if (!match.holder && !match.shot && match.phase === 'playing') match.ball.vx = match.ball.vy = 0;
+      snapshot(match);
+    }
+  }
+
+  function direction(entry, m) {
+    const length = Math.hypot(m.dx ?? 0, m.dy ?? 0);
+    if (length > 0.01) return { x: m.dx / length, y: m.dy / length };
+    return { x: entry.fx, y: entry.fy };
+  }
+
+  function pass(p, match, m) {
+    if (match.phase !== 'playing' || match.holder !== p.id || match.shot) return;
+    const entry = match.entries.get(p.id);
+    let aim = direction(entry, m);
+    // Ajuste automático: se um companheiro está dentro do cone, o passe vai até ele.
+    let best = null;
+    for (const mate of match.entries.values()) {
+      if (mate.id === entry.id || mate.team !== entry.team) continue;
+      const dx = mate.x - entry.x;
+      const dy = mate.y - entry.y;
+      const distance = Math.hypot(dx, dy);
+      if (distance < 1e-6) continue;
+      const alignment = (dx * aim.x + dy * aim.y) / distance;
+      if (alignment >= PASS_ASSIST && (!best || distance < best.distance)) best = { x: dx / distance, y: dy / distance, distance };
+    }
+    if (best) aim = best;
+    match.holder = 0;
+    match.lock = { id: p.id, until: now() + PASS_LOCK };
+    match.ball.x = entry.x + aim.x * (BODY + RADIUS + 1);
+    match.ball.y = entry.y + aim.y * (BODY + RADIUS + 1);
+    match.ball.vx = aim.x * PASS_SPEED;
+    match.ball.vy = aim.y * PASS_SPEED;
+    snapshot(match);
+  }
+
+  function shoot(p, match) {
+    if (match.phase !== 'playing' || match.holder !== p.id || match.shot) return;
+    const entry = match.entries.get(p.id);
+    const hoop = hoops[entry.team];
+    const distance = Math.hypot(hoop.x - entry.x, hoop.y - entry.y);
+    if (distance > SHOT_RANGE) return notice(p, 'Muito longe da cesta.');
+    let chance = clamp(0.82 - distance * 0.0034, 0.1, 0.8);
+    let guard = Infinity;
+    for (const other of match.entries.values()) {
+      if (other.team !== entry.team) guard = Math.min(guard, Math.hypot(other.x - entry.x, other.y - entry.y));
+    }
+    if (guard < 18) chance *= 0.55;
+    else if (guard < 34) chance *= 0.8;
+    const duration = clamp(Math.round(distance / SHOT_SPEED * 1000), 500, 1100);
+    match.shot = { id: p.id, team: entry.team, points: distance >= ARC ? 3 : 2, make: random() < chance,
+      from: { x: match.ball.x, y: match.ball.y }, to: { x: hoop.x, y: hoop.y }, t0: now(), dur: duration };
+    match.holder = 0;
+    snapshot(match);
+  }
+
+  function resolveShot(match) {
+    const shot = match.shot;
+    match.shot = null;
+    if (shot.make) {
+      match.score[shot.team] += shot.points;
+      if (match.score[shot.team] >= TARGET) {
+        match.ball.x = shot.to.x;
+        match.ball.y = shot.to.y;
+        finish(match, 'target', shot.team);
+        return;
+      }
+      match.phase = 'score';
+      match.until = now() + 2500;
+      reset(match, 1 - shot.team);
+      snapshot(match);
+      return;
+    }
+    // Errou: a bola quica no aro e volta para a quadra, aberta para o rebote.
+    const angle = Math.atan2(centerY - shot.to.y, centerX - shot.to.x) + (random() - 0.5) * 1.6;
+    const speed = 110 + random() * 90;
+    match.ball.x = shot.to.x;
+    match.ball.y = shot.to.y;
+    match.ball.vx = Math.cos(angle) * speed;
+    match.ball.vy = Math.sin(angle) * speed;
+    match.lock = { id: shot.id, until: now() + PASS_LOCK };
+    snapshot(match);
+  }
+
+  function handle(p, m) {
+    if (!live(p)) return;
+    const time = now();
+    let rate = rates.get(p.id);
+    if (!rate || time - rate.at >= 1000) { rate = { at: time, n: 0 }; rates.set(p.id, rate); }
+    if (++rate.n > 50) return;
+    if (m.op === 'leave') return leave(p.id);
+    const match = members.get(p.id);
+    if (m.op === 'get') {
+      if (match) return emit(p, state(match));
+      return emit(p, queuePacket(p.id));
+    }
+    if (m.op === 'join') {
+      if (m.version !== 1) return error(p, 'Atualize o jogo para jogar basquete.');
+      if (match) return emit(p, state(match));
+      if (!Number.isInteger(m.team) || m.team < 0 || m.team > 1) return error(p, 'Escolha o time antes de entrar na fila.');
+      if (conflict(p) || p.football || p.ctf) return error(p, 'Saia do outro minigame antes de entrar no basquete.');
+      if (!eligible(p)) return error(p, 'Entre na quadra a pé e vivo, fora do Spar.');
+      const previous = queue.get(p.id);
+      if (previous && previous.team === m.team) return emit(p, queuePacket(p.id));
+      const slot = freeSlot(queue.entries(), m.team, p.id);
+      if (slot < 0) return error(p, 'Esse time está completo. Escolha o outro.');
+      queue.set(p.id, { team: m.team, slot });
+      queueState();
+      return;
+    }
+    if (m.op === 'practice') {
+      if (m.version !== 1) return error(p, 'Atualize o jogo para treinar basquete.');
+      if (match) return emit(p, state(match));
+      if (!Number.isInteger(m.team) || m.team < 0 || m.team > 1) return error(p, 'Escolha o time antes de treinar.');
+      if (conflict(p) || p.football || p.ctf) return error(p, 'Saia do outro minigame antes de entrar no basquete.');
+      if (!eligible(p)) return error(p, 'Entre na quadra a pé e vivo, fora do Spar.');
+      return practice(p, m.team);
+    }
+    if (!match) return;
+    if ((m.match !== undefined && m.match !== match.id) || (m.round !== undefined && m.round !== match.round)) return;
+    const entry = match.entries.get(p.id);
+    if (m.op === 'pass' || m.op === 'shoot') {
+      const act = m.op === 'pass' ? pass : shoot;
+      if (m.after === undefined) return act(p, match, m);
+      if (match.phase !== 'playing' || !Number.isSafeInteger(m.after) || m.after < entry.ack || m.after > entry.received ||
+        !Number.isFinite(m.dx ?? 0) || !Number.isFinite(m.dy ?? 0) || Math.hypot(m.dx ?? 0, m.dy ?? 0) > 1.21) return;
+      entry.pending = { act, after: m.after, dx: m.dx ?? 0, dy: m.dy ?? 0 };
+      return;
+    }
+    if (m.op === 'move' && Number.isFinite(m.dx) && Number.isFinite(m.dy) && Math.hypot(m.dx, m.dy) <= 1.21) {
+      if (m.seq !== undefined) {
+        // Cada seq descreve 50 ms. A simulação consome um comando por passo.
+        if (match.phase !== 'playing' || m.match !== match.id || m.round !== match.round ||
+          !Number.isSafeInteger(m.seq) || m.seq !== entry.received + 1 || m.seq > 1e9 || entry.inputs.length >= 20) return;
+        const facing = m.facing;
+        if (facing !== undefined && (!facing || typeof facing !== 'object' || Array.isArray(facing) ||
+          !Number.isFinite(facing.x) || !Number.isFinite(facing.y) || Math.hypot(facing.x, facing.y) > 1.21)) return;
+        entry.sequenced = true;
+        entry.received = m.seq;
+        entry.inputs.push({ seq: m.seq, dx: m.dx, dy: m.dy, facing: facing === undefined ? null : { x: facing.x, y: facing.y } });
+        return;
+      }
+      if (entry.sequenced) return;
+      entry.dx = m.dx;
+      entry.dy = m.dy;
+      entry.inputAt = time;
+    }
+  }
+
+  const bodyPoint = (body, t) => ({ x: body.x0 + (body.x1 - body.x0) * t, y: body.y0 + (body.y1 - body.y0) * t });
+
+  // Roubo de bola: só vale na transição separado → encostado, para a posse não alternar a cada passo.
+  function stealOnBump(match, motion, t) {
+    const previous = match.contacts || new Set();
+    const touching = new Set();
+    const points = motion.map(body => ({ body, ...bodyPoint(body, t) }));
+    let candidate = null;
+    for (let i = 0; i < points.length; i++) {
+      for (let j = i + 1; j < points.length; j++) {
+        const a = points[i];
+        const b = points[j];
+        const distance = Math.hypot(a.x - b.x, a.y - b.y);
+        if (distance > BODY * 2) continue;
+        const key = [a.body.id, b.body.id].sort((x, y) => x - y).join(':');
+        touching.add(key);
+        if (previous.has(key)) continue;
+        let challenger = null;
+        if (a.body.id === match.holder && b.body.team !== a.body.team) challenger = b;
+        if (b.body.id === match.holder && a.body.team !== b.body.team) challenger = a;
+        if (challenger && (!candidate || distance < candidate.distance)) candidate = { ...challenger, distance };
+      }
+    }
+    match.contacts = touching;
+    if (!candidate) return;
+    const holder = match.entries.get(match.holder);
+    if (now() - holder.pickedAt < STEAL_COOLDOWN) return;
+    give(match, match.entries.get(candidate.body.id));
+  }
+
+  function stepBall(match, motion) {
+    if (match.shot) {
+      if (now() - match.shot.t0 >= match.shot.dur) resolveShot(match);
+      else {
+        const progress = (now() - match.shot.t0) / match.shot.dur;
+        match.ball.x = match.shot.from.x + (match.shot.to.x - match.shot.from.x) * progress;
+        match.ball.y = match.shot.from.y + (match.shot.to.y - match.shot.from.y) * progress;
+      }
+      return;
+    }
+    if (match.holder) {
+      holdBall(match);
+      for (let i = 1; i <= SUBSTEPS; i++) {
+        stealOnBump(match, motion, i / SUBSTEPS);
+        if (!match.holder) break;
+      }
+      holdBall(match);
+      return;
+    }
+    const ball = match.ball;
+    const dt = STEP / 1000 / SUBSTEPS;
+    for (let i = 1; i <= SUBSTEPS; i++) {
+      const t = i / SUBSTEPS;
+      ball.x += ball.vx * dt;
+      ball.y += ball.vy * dt;
+      const speed = Math.hypot(ball.vx, ball.vy);
+      if (speed <= PICKUP_SPEED) {
+        let candidate = null;
+        for (const body of motion) {
+          if (match.lock && match.lock.id === body.id && now() < match.lock.until) continue;
+          const point = bodyPoint(body, t);
+          const distance = Math.hypot(ball.x - point.x, ball.y - point.y);
+          if (distance > PICKUP_REACH || (candidate && distance >= candidate.distance)) continue;
+          candidate = { id: body.id, distance };
+        }
+        if (candidate) { give(match, match.entries.get(candidate.id)); return; }
+      }
+      if (ball.x < court.x + RADIUS || ball.x > court.x + court.w - RADIUS) {
+        ball.x = clamp(ball.x, court.x + RADIUS, court.x + court.w - RADIUS);
+        ball.vx *= -BOUNCE;
+      }
+      if (ball.y < court.y + RADIUS || ball.y > court.y + court.h - RADIUS) {
+        ball.y = clamp(ball.y, court.y + RADIUS, court.y + court.h - RADIUS);
+        ball.vy *= -BOUNCE;
+      }
+    }
+    const speed = Math.hypot(ball.vx, ball.vy);
+    if (speed > 0) {
+      const seconds = STEP / 1000;
+      const next = Math.max(0, speed * Math.exp(-DAMP * seconds) - DRAG * seconds);
+      const scale = next < 1 ? 0 : next / speed;
+      ball.vx *= scale;
+      ball.vy *= scale;
+    }
+  }
+
+  const norm = (x, y) => {
+    const length = Math.hypot(x, y);
+    return length > 1e-6 ? { x: x / length, y: y / length } : { x: 0, y: 0 };
+  };
+
+  // Ponto para onde o bot quer ir, ou null para ficar parado.
+  function botGoal(match, entry) {
+    const attack = hoops[entry.team];
+    const defend = hoops[1 - entry.team];
+    const all = [...match.entries.values()];
+    const foes = all.filter(other => other.team !== entry.team);
+    if (match.holder === entry.id) {
+      // Com a bola: avança até a cesta desviando de quem está perto.
+      if (Math.hypot(attack.x - entry.x, attack.y - entry.y) < 60) return null;
+      let dir = norm(attack.x - entry.x, attack.y - entry.y);
+      const base = dir;
+      for (const foe of foes) {
+        const gap = Math.hypot(entry.x - foe.x, entry.y - foe.y);
+        if (gap <= 0 || gap >= 46) continue;
+        // Defensor à frente: contorna pelo lado oposto a ele (ou pelo lado com mais espaço) e se afasta um pouco.
+        const rel = { x: foe.x - entry.x, y: foe.y - entry.y };
+        if (rel.x * base.x + rel.y * base.y < 0) continue;
+        const side = { x: -base.y, y: base.x };
+        const offset = rel.x * side.x + rel.y * side.y;
+        const sign = Math.abs(offset) > 2 ? (offset > 0 ? -1 : 1) : (entry.y < centerY ? 1 : -1);
+        const weight = (46 - gap) / 46 * 1.8;
+        const away = norm(entry.x - foe.x, entry.y - foe.y);
+        dir = { x: dir.x + side.x * sign * weight + away.x * weight * 0.3, y: dir.y + side.y * sign * weight + away.y * weight * 0.3 };
+      }
+      dir = norm(dir.x, dir.y);
+      return { x: entry.x + dir.x * 40, y: entry.y + dir.y * 40 };
+    }
+    if (match.shot) {
+      // Arremesso no ar: todos se posicionam para o rebote.
+      const hoop = match.shot.to;
+      const inward = norm(centerX - hoop.x, centerY - hoop.y);
+      return { x: hoop.x + inward.x * 40, y: hoop.y + inward.y * 40 + (SPAWN[entry.slot] ?? 0) * 0.3 };
+    }
+    const nearestOf = (team, point) => {
+      let best = null;
+      for (const other of all) {
+        if (other.team !== team) continue;
+        const gap = Math.hypot(point.x - other.x, point.y - other.y);
+        if (!best || gap < best.gap || (gap === best.gap && other.id < best.id)) best = { id: other.id, gap };
+      }
+      return best;
+    };
+    if (!match.holder) {
+      // Bola solta: só o mais próximo de cada time corre atrás dela.
+      const nearest = nearestOf(entry.team, match.ball);
+      if (nearest && nearest.id === entry.id) return { x: match.ball.x + match.ball.vx * 0.15, y: match.ball.y + match.ball.vy * 0.15 };
+    } else {
+      const holder = match.entries.get(match.holder);
+      if (holder && holder.team !== entry.team) {
+        // Defesa: o mais próximo pressiona quem tem a bola; os outros marcam um adversário pelo lado da própria cesta.
+        const nearest = nearestOf(entry.team, holder);
+        if (nearest && nearest.id === entry.id) return { x: holder.x, y: holder.y };
+        const marks = foes.filter(foe => foe.id !== holder.id).sort((a, b) => a.slot - b.slot);
+        if (marks.length) {
+          const mark = marks[entry.slot % marks.length];
+          const guard = norm(defend.x - mark.x, defend.y - mark.y);
+          return { x: mark.x + guard.x * 24, y: mark.y + guard.y * 24 };
+        }
+      }
+    }
+    // Ataque sem a bola: ocupa o seu ponto perto da cesta adversária.
+    const inward = norm(centerX - attack.x, centerY - attack.y);
+    const depth = entry.slot === 0 ? 125 : 100;
+    return { x: attack.x + inward.x * depth, y: attack.y + (SPAWN[entry.slot] ?? 0) * 1.1 };
+  }
+
+  function botMove(match, entry) {
+    const goal = botGoal(match, entry);
+    if (!goal) return { dx: 0, dy: 0 };
+    const dx = goal.x - entry.x;
+    const dy = goal.y - entry.y;
+    const distance = Math.hypot(dx, dy);
+    if (distance < 5) return { dx: 0, dy: 0 };
+    const scale = Math.min(1, distance / 14) / distance;
+    return { dx: dx * scale, dy: dy * scale };
+  }
+
+  // Decisão de passar ou arremessar de quem está com a bola.
+  function botAct(match, entry) {
+    if (match.phase !== 'playing' || match.holder !== entry.id || match.shot) return;
+    const time = now();
+    if (time - entry.pickedAt < BOT_HOLD || time < entry.actAt) return;
+    const attack = hoops[entry.team];
+    const distance = Math.hypot(attack.x - entry.x, attack.y - entry.y);
+    const nearestFoe = (x, y) => {
+      let gap = Infinity;
+      for (const other of match.entries.values()) if (other.team !== entry.team) gap = Math.min(gap, Math.hypot(other.x - x, other.y - y));
+      return gap;
+    };
+    const guard = nearestFoe(entry.x, entry.y);
+    const bot = { id: entry.id, ws: { readyState: 0 } };
+    if ((distance <= BOT_SHOT && guard >= 22) || (distance <= SHOT_RANGE && time - entry.pickedAt > 2600)) {
+      entry.actAt = time + 500;
+      shoot(bot, match);
+      return;
+    }
+    if (guard >= 24) return;
+    // Marcado de perto: passa para um companheiro livre que esteja mais perto da cesta.
+    let best = null;
+    for (const mate of match.entries.values()) {
+      if (mate.team !== entry.team || mate.id === entry.id) continue;
+      const gap = Math.hypot(mate.x - entry.x, mate.y - entry.y);
+      if (gap < 40 || gap > 200 || nearestFoe(mate.x, mate.y) < 30) continue;
+      const gain = distance - Math.hypot(attack.x - mate.x, attack.y - mate.y);
+      if (!best || gain > best.gain) best = { mate, gain };
+    }
+    if (best) {
+      entry.actAt = time + 500;
+      pass(bot, match, { dx: best.mate.x - entry.x, dy: best.mate.y - entry.y });
+    }
+  }
+
+  function step(match) {
+    const motion = [];
+    for (const entry of match.entries.values()) {
+      const p = players.get(entry.id);
+      const owner = entry.bot ? players.get(match.owner) : p;
+      const input = entry.sequenced ? entry.inputs.shift() : null;
+      const fresh = !entry.sequenced && now() - entry.inputAt <= 250;
+      const move = entry.bot ? botMove(match, entry) : null;
+      const dx = move ? move.dx : (input ? input.dx : (fresh ? entry.dx : 0));
+      const dy = move ? move.dy : (input ? input.dy : (fresh ? entry.dy : 0));
+      if (input) entry.ack = input.seq;
+      const x0 = entry.x;
+      const y0 = entry.y;
+      const speed = (match.holder === entry.id ? DRIBBLE_SPEED : SPEED) * (entry.bot ? BOT_SPEED : 1);
+      const targetX = clamp(entry.x + dx * speed * STEP / 1000, court.x + 8, court.x + court.w - 8);
+      const targetY = clamp(entry.y + dy * speed * STEP / 1000, court.y + 8, court.y + court.h - 8);
+      if (!blocksMove(owner, { x: entry.x, y: entry.y }, { x: targetX, y: entry.y })) entry.x = targetX;
+      if (!blocksMove(owner, { x: entry.x, y: entry.y }, { x: entry.x, y: targetY })) entry.y = targetY;
+      if (p) { put(p, entry.x, entry.y); p.uT = now(); }
+      const length = Math.hypot(dx, dy);
+      const facing = input && input.facing && Math.hypot(input.facing.x, input.facing.y) > 1e-6 ? input.facing : null;
+      if (length > 1e-6) { entry.fx = dx / length; entry.fy = dy / length; }
+      else if (facing) { const f = Math.hypot(facing.x, facing.y); entry.fx = facing.x / f; entry.fy = facing.y / f; }
+      if (length > 1e-6) entry.look = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'Right' : 'Left') : (dy > 0 ? 'Down' : 'Up');
+      entry.an = (length > 1e-6 ? 'Run_' : 'Idle_') + (entry.look || (entry.team === 0 ? 'Right' : 'Left'));
+      if (p) anim(p, entry.an);
+      motion.push({ id: entry.id, team: entry.team, x0, y0, x1: entry.x, y1: entry.y });
+    }
+    for (const entry of match.entries.values()) {
+      if (entry.pending && entry.ack >= entry.pending.after) {
+        const request = entry.pending;
+        entry.pending = null;
+        request.act(players.get(entry.id), match, request);
+      }
+    }
+    for (const entry of match.entries.values()) if (entry.bot) botAct(match, entry);
+    stepBall(match, motion);
+  }
+
+  function tick() {
+    const time = now();
+    let changed = false;
+    for (const id of queue.keys()) if (!eligible(players.get(id))) {
+      queue.delete(id);
+      emit(players.get(id), queuePacket(id));
+      changed = true;
+    }
+    if (changed) queueState();
+    if (queueUntil && (queue.size === TEAM_SIZE * 2 || time >= queueUntil)) start([...queue.keys()]);
+    for (const match of [...matches.values()]) {
+      for (const entry of [...match.entries.values()]) {
+        if (entry.bot) continue;
+        const p = players.get(entry.id);
+        if (!live(p) || p.hid) leave(entry.id, 'disconnect');
+      }
+      if (!matches.has(match.id)) continue;
+      if (match.phase === 'finished') {
+        if (time >= match.until) {
+          for (const entry of [...match.entries.values()]) returnPlayer(match, entry, match.reason);
+          matches.delete(match.id);
+        }
+        continue;
+      }
+      if (match.ends && time >= match.ends && !match.shot) {
+        finish(match, 'time', match.score[0] === match.score[1] ? -1 : (match.score[0] > match.score[1] ? 0 : 1));
+        continue;
+      }
+      if ((match.phase === 'tipoff' || match.phase === 'score') && time >= match.until) {
+        match.phase = 'playing';
+        if (!match.ends) match.ends = time + DURATION;
+        match.stepped = time;
+        snapshot(match);
+      }
+      if (match.phase === 'playing') {
+        let steps = Math.min(4, Math.floor((time - match.stepped) / STEP));
+        while (steps-- > 0 && match.phase === 'playing') {
+          match.stepped += STEP;
+          step(match);
+        }
+        if (time - match.stepped > 200) match.stepped = time;
+      } else {
+        match.stepped = time;
+      }
+      if (matches.has(match.id) && time - match.sent >= 50) snapshot(match);
+    }
+  }
+
+  return {
+    handle, tick,
+    has: p => !!p && (queue.has(p.id) || members.has(p.id)),
+    matchOf: p => (p ? members.get(p.id) : undefined),
+    disconnect(id) { leave(id, 'disconnect'); rates.delete(id); }
+  };
+};
+
+module.exports.COURT = COURT;
+module.exports.TEAM_SIZE = TEAM_SIZE;
+module.exports.TARGET = TARGET;
+module.exports.ARC = ARC;

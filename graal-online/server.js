@@ -881,7 +881,11 @@ async function economicRequest(p,m){
 async function guildRequest(p,m){
  const account=p.acc,authorized=()=>economicSession(p)&&p.acc===account;
  const reply=result=>{if(authorized())sendTo(p.ws,{t:'guild',v:1,rid:typeof m.rid==='string'?m.rid:'',...result});};
- if(!authorized()||p.guildBusy||!p.economyClient)return;
+ if(!authorized()){ // sem conta Discord: antes o servidor ficava mudo e o botão "Criar guilda" parecia quebrado
+  if(m&&m.op!=='get'&&p.ws.readyState===1)sendTo(p.ws,{t:'guild',v:1,rid:typeof m.rid==='string'?m.rid:'',op:'error',code:'forbidden'});
+  return;
+ }
+ if(p.guildBusy||!p.economyClient)return;
  const now=Date.now();if(now-(p.guildWindow||0)>1000){p.guildWindow=now;p.guildCount=0;}if(++p.guildCount>8){reply({op:'error',code:'busy',message:'Tente novamente.'});return;}
  const allowedOps=['get','create','invite','accept','decline','leave','kick','role_set','transfer','disband','tag_set'];
  if(m.v!==1||!allowedOps.includes(m.op)||JSON.stringify(m).length>2048){reply({op:'error',code:'invalid_request',message:'Pedido inválido.'});return;}
@@ -912,6 +916,7 @@ async function guildRequest(p,m){
  }catch(e){
   const safe=new Set(['invalid_request','invalid_name','session_changed','forbidden','already_in_guild','insufficient_glims','request_conflict','name_taken','invalid_fee','not_in_guild','insufficient_role','cannot_invite_self','target_already_in_guild','target_already_invited','guild_full','invite_not_found','invite_not_for_you','invite_expired','cannot_kick_self','member_not_found','cannot_kick_leader','officer_cannot_kick_officer','cannot_change_own_role','cannot_change_leader_role','cannot_transfer_to_self','leader_must_transfer_first','not_guild_leader','invalid_tag','tag_taken','target_not_found']);
   reply({op:'error',code:safe.has(e.code)?e.code:'temporarily_unavailable',message:'Guilda não atualizada.'});
+  if(!safe.has(e.code))console.error('[guildas] '+m.op+' falhou: '+(e&&e.message)); // antes o motivo real (ex.: banco fora do ar) sumia
  }finally{p.guildBusy=false;}
 }
 function applySv(p, d) { // grava na conta o progresso enviado pelo navegador
@@ -973,6 +978,15 @@ setInterval(() => friends.tick(), 5000).unref();
 const football = require('./football')({ players: P, send: sendTo, viewPlayer: p => pstate(p),
   blocksMove: (p,from,to) => speakers.blocksMove(p,from,to) || televisions.blocksMove(p,from,to),
   authorized: p => !!p.uh && p.economyClient && economicSession(p) && !banOf(p.uh) && !(KICKED.get(p.uh) > Date.now()) });
+// Ginásio do basquete: lugar "quadra_basquete" (slot 138 do cliente). Origem em coordenadas de interior (sem o OFF_Y de 80000):
+// x = (4096 + (138 % 20) * 1024) * 8 e y = (4096 + floor(138 / 20) * 1024) * 8. O lugar mede 64 x 44 tiles de 8 px.
+const GYM = { x: 180224, y: 81920, w: 512, h: 352 };
+const basketball = require('./basketball')({ players: P, send: sendTo, viewPlayer: p => pstate(p), interior: true,
+  court: { x: GYM.x + 32, y: GYM.y + 32, w: 448, h: 288 },
+  canEnter: p => !!p.in && p.ix >= GYM.x && p.ix < GYM.x + GYM.w && p.iy >= GYM.y && p.iy < GYM.y + GYM.h,
+  blocksMove: (p,from,to) => speakers.blocksMove(p,from,to) || televisions.blocksMove(p,from,to),
+  conflict: p => football.has(p) || ctf.has(p),
+  authorized: p => !!p.uh && p.economyClient && economicSession(p) && !banOf(p.uh) && !(KICKED.get(p.uh) > Date.now()) });
 const speakerMedia = require('./speaker_media')(path.join(DATA_DIR, 'speaker-audio'));
 const speakerStore = require('./speaker_store')(pgPool, path.join(DATA_DIR, 'graal-speakers.json'), message => console.warn(message));
 const speakers = require('./speakers')({ players: P, send: sendTo, media: speakerMedia, save: speakerStore.save,
@@ -984,8 +998,9 @@ const televisions = require('./televisions')({ players: P, send: sendTo, media: 
   authorized: p => !!p.uh && p.economyClient && economicSession(p) && !banOf(p.uh) && !(KICKED.get(p.uh) > Date.now()) });
 setInterval(() => televisions.tick(), 500).unref();
 setInterval(() => football.tick(), 50).unref();
+setInterval(() => basketball.tick(), 50).unref();
 const ctf = require('./capture-flag')({players:P,send:sendTo,viewPlayer:p=>pstate(p),
-  eligible:p=>!football.has(p)&&!SPAR_QUEUE.includes(p.id),
+  eligible:p=>!football.has(p)&&!basketball.has(p)&&!SPAR_QUEUE.includes(p.id),
   authorized:p=>!!p.uh&&p.economyClient&&economicSession(p)&&!banOf(p.uh)&&!(KICKED.get(p.uh)>Date.now())});
 setInterval(()=>ctf.tick(),50).unref();
 setInterval(() => parties.tick(), 1000).unref();
@@ -1173,7 +1188,7 @@ function startSparNow(a, b, sparConfig, spawns, returns) {
   }
 }
 function requestSpar(p, join) {
-  if (join && (football.has(p) || ctf.has(p))) return sendTo(p.ws, { t: 'spq', s: 'error', msg: 'Saia do minigame antes de entrar no Spar.' });
+  if (join && (football.has(p) || basketball.has(p) || ctf.has(p))) return sendTo(p.ws, { t: 'spq', s: 'error', msg: 'Saia do minigame antes de entrar no Spar.' });
   if (!join) {
     removeSparQueue(p.id);
     if (p.sparPending) cancelSparCountdown(p.sparPending);
@@ -1266,7 +1281,7 @@ wss.on('connection', (ws, req) => {
 
   { // mesmo aparelho (cookie ggid) já online com OUTRA identidade (ex.: acabou de sair da conta Discord): remove o antigo na hora, sem esperar o fechamento do socket
     const dev = guestOf(req);
-    if (dev) { p.dev = dev; for (const o of [...P.values()]) if (o !== p && o.dev === dev) { sendTo(o.ws, { t: 'dup' }); setTimeout(() => { try { o.ws.close() } catch (e) { } }, 100); football.disconnect(o.id); ctf.disconnect(o.id); parties.disconnect(o.id); P.delete(o.id); others(o.id, { t: 'l', id: o.id }) } }
+    if (dev) { p.dev = dev; for (const o of [...P.values()]) if (o !== p && o.dev === dev) { sendTo(o.ws, { t: 'dup' }); setTimeout(() => { try { o.ws.close() } catch (e) { } }, 100); football.disconnect(o.id); basketball.disconnect(o.id); ctf.disconnect(o.id); parties.disconnect(o.id); P.delete(o.id); others(o.id, { t: 'l', id: o.id }) } }
   }
   { // conectou com a sessão do Discord: a identidade (bans/admins) passa a ser a conta, e o progresso vem do servidor
     const sid = sessionOf(req);
@@ -1320,7 +1335,7 @@ wss.on('connection', (ws, req) => {
       // Feature negotiation applies to signed accounts too; only guest identity needs hashing.
       if(p.uh)return;
       p.uh=sha(m.uid);
-      for (const o of P.values()) if (o !== p && o.uh === p.uh && !o.acc) { sendTo(o.ws, { t: 'dup' }); setTimeout(() => { try { o.ws.close() } catch (e) { } }, 100); football.disconnect(o.id); ctf.disconnect(o.id); parties.disconnect(o.id); P.delete(o.id); others(o.id, { t: 'l', id: o.id }) } // mesmo navegador já online como visitante: remove o antigo
+      for (const o of P.values()) if (o !== p && o.uh === p.uh && !o.acc) { sendTo(o.ws, { t: 'dup' }); setTimeout(() => { try { o.ws.close() } catch (e) { } }, 100); football.disconnect(o.id); basketball.disconnect(o.id); ctf.disconnect(o.id); parties.disconnect(o.id); P.delete(o.id); others(o.id, { t: 'l', id: o.id }) } // mesmo navegador já online como visitante: remove o antigo
       const bn = banOf(p.uh); if (bn) { sendTo(ws, { t: 'kick', r: banMsg(bn) }); setTimeout(() => ws.close(), 100); return }
       const ku = KICKED.get(p.uh);
       if (ku && ku > Date.now()) { sendTo(ws, { t: 'kick', r: 'Você foi expulso do servidor. Volte em ' + fmtDur(ku - Date.now()) + '.' }); setTimeout(() => ws.close(), 100); return }
@@ -1352,10 +1367,17 @@ wss.on('connection', (ws, req) => {
     if (m.t === 'ctf') { if (d.length <= 512) ctf.handle(p,m); return }
     if (m.t === 'football') {
       if(m.op==='join'&&ctf.has(p)){sendTo(ws,{t:'football',op:'error',message:'Saia do roube-bandeira antes de entrar no futebol.'});return;}
+      if(m.op==='join'&&basketball.has(p)){sendTo(ws,{t:'football',op:'error',message:'Saia do basquete antes de entrar no futebol.'});return;}
       if (m.op === 'join' && SPAR_QUEUE.includes(p.id)) {
         sendTo(ws, { t: 'football', op: 'error', message: 'Saia da fila do Spar antes de entrar no futebol.' }); return;
       }
       football.handle(p, m); return;
+    }
+    if (m.t === 'basketball') {
+      if (m.op === 'join' && SPAR_QUEUE.includes(p.id)) {
+        sendTo(ws, { t: 'basketball', op: 'error', message: 'Saia da fila do Spar antes de entrar no basquete.' }); return;
+      }
+      if (d.length <= 512) basketball.handle(p, m); return;
     }
     if (m.t === 'spq') { requestSpar(p, !!m.join); return }
     if (m.t === 'spa') { // área do botão de spar: só admin/dono pode alterar; salva no config persistente e avisa todos
@@ -1570,6 +1592,7 @@ wss.on('connection', (ws, req) => {
         p.in = 1; p.ix = Math.round(+m.ix); p.iy = Math.round(+m.iy); p.ia = normAn(m.ia);
         p.il = { x: p.ix, y: p.iy, f: (/(Up|Down|Left|Right)$/.exec(p.ia) || [])[1] || 'Down', r: Number.isFinite(+m.x) && Number.isFinite(+m.y) ? { x: Math.round(+m.x), y: Math.round(+m.y) } : null }; // também serve para gravar na conta se ele sair
       } else { p.in = 0; p.il = null } // voltou ao mundo aberto
+      p.tw = p.in && typeof m.tw === 'string' && /^[A-Za-z0-9_]{1,32}$/.test(m.tw) ? m.tw : ''; // dentro da torre de um território (id): territories.js aceita esse caso
       p.x = num(m.x, -1e6, 1e6); p.y = num(m.y, -1e6, 1e6); p.nm = String(m.nm || '?').slice(0, 12);
       p.an = normAn(m.an); p.al = m.al == 1 ? 1 : .4;
       if(!p.spar&&m.hp===0&&!p.diedAt)p.diedAt=Date.now();
@@ -1598,7 +1621,7 @@ wss.on('connection', (ws, req) => {
       wss.clients.forEach(c => { if (!local || c.pid === id || canHearLocal(p, P.get(c.pid))) sendTo(c, out) });
     }
   });
-  ws.on('close', () => { fishing.disconnect(id); football.disconnect(id); ctf.disconnect(id); parties.disconnect(id); trades.disconnect(id); friends.disconnect(p); removeSparQueue(id); if (p.sparPending) cancelSparCountdown(p.sparPending); if (p.spar) finishSpar(p.spar, 0, 'disconnect'); if (p.svTm) clearTimeout(p.svTm); if (p.svD) { applySv(p, p.svD); p.svD = null } savePosOnLeave(p); if (p.acc && ACC[p.acc] && accDirty.has(String(p.acc))) saveACC(p.acc); /* saiu: grava a posição final no banco já, sem esperar o ciclo lento */ if (p.acc && ACTIVE_ACC.get(p.acc) === p) ACTIVE_ACC.delete(p.acc); { const g = p.gid, a = g && ACC[g]; if (a && !ACTIVE_ACC.has(g) && !accDirty.has(g) && !Object.keys(a.data || {}).length) delete ACC[g] } P.delete(id); others(id, { t: 'l', id }); if (id === HOST) electHost(); /* drops públicos persistem até coleta/expiração */ });
+  ws.on('close', () => { fishing.disconnect(id); football.disconnect(id); basketball.disconnect(id); ctf.disconnect(id); parties.disconnect(id); trades.disconnect(id); friends.disconnect(p); removeSparQueue(id); if (p.sparPending) cancelSparCountdown(p.sparPending); if (p.spar) finishSpar(p.spar, 0, 'disconnect'); if (p.svTm) clearTimeout(p.svTm); if (p.svD) { applySv(p, p.svD); p.svD = null } savePosOnLeave(p); if (p.acc && ACC[p.acc] && accDirty.has(String(p.acc))) saveACC(p.acc); /* saiu: grava a posição final no banco já, sem esperar o ciclo lento */ if (p.acc && ACTIVE_ACC.get(p.acc) === p) ACTIVE_ACC.delete(p.acc); { const g = p.gid, a = g && ACC[g]; if (a && !ACTIVE_ACC.has(g) && !accDirty.has(g) && !Object.keys(a.data || {}).length) delete ACC[g] } P.delete(id); others(id, { t: 'l', id }); if (id === HOST) electHost(); /* drops públicos persistem até coleta/expiração */ });
   ws.on('error', () => { });
 });
 
@@ -1641,7 +1664,7 @@ setInterval(() => {
   }
 }, 500); // sincronização completa (limpeza de quem saiu); o movimento vai por 'pu', na hora
 
-Promise.all([initConfigDB().then(initHistoryDB), initAccountsDB(), initSpawnsDB(), initPfDB(), initNpcsDB(), initRolesDB(), privateMessages.init(), guilds.init()]).then(()=>territories.init()).then(()=>{setInterval(()=>{try{territories.tick();}catch(e){console.error('[territorios] tick: '+e.message);}},1000).unref();}).then(()=>speakerStore.load()).then(data=>speakers.restore(data)).then(()=>televisionStore.load()).then(data=>televisions.restore(data)).then(()=>friendsStore.load()).then(data=>friends.restore(data)).then(()=>economy.init(ACC)).then(()=>combatRewards.init()).then(()=>economy.publicDrops()).then(drops=>{for(const drop of drops)DROPS.set(drop.id,drop);}).then(() => {
+Promise.all([initConfigDB().then(initHistoryDB), initAccountsDB(), initSpawnsDB(), initPfDB(), initNpcsDB(), initRolesDB(), privateMessages.init(), guilds.init()]).then(()=>territories.init()).then(()=>{console.log('Guildas e territórios prontos.');setInterval(()=>{try{territories.tick();}catch(e){console.error('[territorios] tick: '+e.message);}},1000).unref();}).then(()=>speakerStore.load()).then(data=>speakers.restore(data)).then(()=>televisionStore.load()).then(data=>televisions.restore(data)).then(()=>friendsStore.load()).then(data=>friends.restore(data)).then(()=>economy.init(ACC)).then(()=>combatRewards.init()).then(()=>economy.publicDrops()).then(drops=>{for(const drop of drops)DROPS.set(drop.id,drop);}).then(() => {
   srv.listen(PORT, () => {
     console.log('Graal Online em http://localhost:' + PORT);
     if (!ADMIN) console.log('AVISO: ADMIN_TOKEN não definido — só o localhost consegue salvar edições no servidor.');
