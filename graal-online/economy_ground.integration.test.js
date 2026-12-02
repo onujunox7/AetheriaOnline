@@ -29,7 +29,7 @@ test('native client collects all colors and restores admin drops through the rea
  assert.ok(start>=0&&end>start);
  const defs=text.slice(text.indexOf('const groundBroadcast='),text.indexOf('\nsetInterval',text.indexOf('const groundBroadcast=')));
  const handlers=vm.runInNewContext(text.slice(start,end)+'\n'+defs+'\n({economicRequest,groundSnapshot});',{
-  economy,ACTIVE_ACC,DROPS,P,sendTo,SP:{add:[]},spBroadcast:()=>{},Date,Set,
+  economy,compactEconomyResult:require('./economy-wire'),ACTIVE_ACC,DROPS,P,sendTo,SP:{add:[]},spBroadcast:()=>{},Date,Set,
  });
  const pending=new Set();
  wss.on('connection',ws=>{

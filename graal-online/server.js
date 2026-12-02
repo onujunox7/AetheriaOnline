@@ -21,6 +21,7 @@ const http = require('http'), fs = require('fs'), path = require('path'), zlib =
 const { WebSocketServer } = require('ws');
 const { readWebSocketCredential, selectWebSocketProtocol } = require('./websocket_identity');
 const { Pool } = require('pg');
+const compactEconomyResult = require('./economy-wire');
 
 const PORT = process.env.PORT || 3000;
 const ADMIN = process.env.ADMIN_TOKEN || '';
@@ -841,8 +842,11 @@ const pvp = require('./pvp')({ players: P, authorized: economicSession,
   send: (player, message) => sendTo(player.ws, message), broadcast: (player, message) => others(player.id, message) });
 setInterval(() => pvp.tick(), 250).unref();
 async function economicRequest(p,m){
+ // Transport metadata is deliberately removed before any idempotency fingerprint.
+ const wantsCompact=m.looks_delta===1,knownLooks=typeof m.looks_etag==='string'?m.looks_etag:'';
+ if(wantsCompact){const {looks_delta,looks_etag,...request}=m;m=request;}
  const account=p.acc,authorized=()=>p.acc===account&&economicSession(p);
- const reply=result=>{if(!authorized())return;if(result.state&&!p.itemDrops&&Array.isArray(result.state.drops))result={...result,state:{...result.state,drops:result.state.drops.filter(d=>!d.k)}};sendTo(p.ws,{t:'eco',rid:m.rid,op:m.op,account,...result});};
+ const reply=result=>{if(!authorized())return;if(result.state&&!p.itemDrops&&Array.isArray(result.state.drops))result={...result,state:{...result.state,drops:result.state.drops.filter(d=>!d.k)}};if(wantsCompact)result=compactEconomyResult(result,knownLooks);sendTo(p.ws,{t:'eco',rid:m.rid,op:m.op,account,...result});};
  if(!authorized()||!p.economyClient||typeof m.rid!=='string'||!/^[a-f0-9]{32}$/.test(m.rid))return;
  const now=Date.now();if(now-(p.ecoWindow||0)>1000){p.ecoWindow=now;p.ecoCount=0;}if(++p.ecoCount>30){reply({ok:false,code:'busy'});return;}
  if(p.fishing&&['consume','hit','bush','chest','pickup'].includes(m.op)){reply({ok:false,code:'busy'});return;}
