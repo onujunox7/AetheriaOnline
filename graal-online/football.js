@@ -25,6 +25,7 @@ const HUMAN_STEAL_PROTECT_MS = 350;
 const POST = 2;            // raio da trave
 const REACH = 22;          // alcance máximo do chute
 const KICK_MIN = 260;      // chute de longe
+const KICK_POWER_MIN = 0.45;
 const KICK_MAX = 330;      // chute colado na bola
 const MAX_BALL = 380;      // velocidade máxima da bola
 const SUBSTEPS = 4;        // sub-passos por passo de 50 ms (evita atravessar jogadores)
@@ -94,7 +95,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
   function state(match) {
     const time = now();
     return {
-      op: 'state', match: match.id, movement: 3, physics:2, slide:1, selection: 1, formation: 1, round: match.round,
+      op: 'state', match: match.id, movement: 3, physics:2, slide:1, kickPower:1, selection: 1, formation: 1, round: match.round,
       phase: match.phase, field: FIELD, score: [...match.score], holder: match.holder, hold: match.hold,
       owner: match.control ? match.control.id : 0,
       remaining: match.ends ? Math.max(0, match.ends - time) : match.duration,
@@ -302,6 +303,8 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     if (match.holder && (!throwing || m.hold !== match.hold || m.match !== match.id || m.round !== match.round)) return false;
     if (match.phase !== 'playing' || (!throwing && now() - entry.kickAt < 350) ||
       !Number.isFinite(m.dx) || !Number.isFinite(m.dy)) return false;
+    if(m.power!==undefined && (!Number.isFinite(m.power)||m.power<0||m.power>1))return false;
+    const strength=KICK_POWER_MIN+(1-KICK_POWER_MIN)*(m.power??1);
     const length = Math.hypot(m.dx, m.dy);
     const distance = Math.hypot(entry.x - match.ball.x, entry.y - match.ball.y);
     if (length < 0.01 || length > 1.21 || distance > REACH) return false;
@@ -315,7 +318,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     // Quanto mais colado na bola, mais forte o chute.
     const contact = BODY + RADIUS;
     const far = Math.min(1, Math.max(0, (distance - contact) / (REACH - contact)));
-    const power = throwing ? KICK_MAX : KICK_MAX - far * (KICK_MAX - KICK_MIN);
+    const power = (throwing ? KICK_MAX : KICK_MAX - far * (KICK_MAX - KICK_MIN))*strength;
     match.ball.vx = m.dx / length * power;
     match.ball.vy = m.dy / length * power;
     match.release={id:p.id,until:now()+200};
@@ -397,7 +400,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
         if(m.kickSeq!==undefined){entry.kickAck=m.kickSeq;entry.kickOk=false;snapshot(match);}
         return;
       }
-      entry.pendingKick = { after: m.after, dx: m.dx, dy: m.dy, hold: m.hold, match: m.match, round: m.round, kickSeq:m.kickSeq };
+      entry.pendingKick = { after: m.after, dx: m.dx, dy: m.dy, power:m.power, hold: m.hold, match: m.match, round: m.round, kickSeq:m.kickSeq };
       return;
     }
     if (m.op === 'move' && Number.isFinite(m.dx) && Number.isFinite(m.dy) && Math.hypot(m.dx, m.dy) <= 1.21) {

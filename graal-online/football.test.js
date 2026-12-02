@@ -1099,3 +1099,23 @@ test('slide steals a nearby controlled ball before body collision',()=>{
  }
  assert.fail('nearby slide should win possession');
 });
+
+test('aimed kick strength scales continuously and old clients retain full power',()=>{
+ function shot(power,queued=false){
+  const f=fixture();f.start();f.move(2,0,1,20);f.move(1,1,0,20);
+  const st=f.latest();assert.equal(st.owner,1);assert.equal(st.kickPower,1);
+  const msg={dx:1,dy:0};
+  if(power!==undefined)msg.power=power;
+  if(queued)Object.assign(msg,{match:st.match,round:st.round,after:0,kickSeq:1});
+  f.request(1,'kick',msg);
+  if(queued)f.advance(50);
+  const next=f.latest();
+  return {v:Math.hypot(next.bv.x,next.bv.y),owner:next.owner};
+ }
+ const full=shot(1).v;assert.ok(full>300);
+ assert.ok(Math.abs(shot().v-full)<1e-6);
+ assert.ok(Math.abs(shot(0).v/full-0.45)<0.001);
+ assert.ok(Math.abs(shot(0.5).v/full-0.725)<0.001);
+ assert.ok(shot(0.25,true).v<200);
+ for(const bad of [-1,2,'1',null,NaN,Infinity])assert.equal(shot(bad).owner,1);
+});
