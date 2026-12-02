@@ -16,7 +16,7 @@ const AREA_DEPTH = 56;
 const BODY = 6;            // raio do corpo do jogador
 const CONTROL_DISTANCE = BODY + RADIUS + 1;
 const CONTROL_PROTECT_MS = 200; // prevent multiple steals during the same contact // bola protegida permanece aos pés
-const SLIDE_MS=600, SLIDE_CD=1200;
+const SLIDE_MS=600, SLIDE_CD=1200, FALL_MS=450;
 const HUMAN_BOT_TACKLE_BODY = BODY*2+8;
 const HUMAN_BOT_TACKLE_BALL = BODY+RADIUS+9;
 const SLIDE_TACKLE_BODY = BODY*2+10;
@@ -88,7 +88,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     return [...match.entries.values()].filter(entry => entry.bot||players.has(entry.id)).map(entry => {
       const p = players.get(entry.id);
       const appearance=entry.bot ? {b:19,h:36,s:0.6,al:1,fl:0,hp:100,hm:100} : viewPlayer(p);
-      return { ...appearance, ...(entry.bot?{id:entry.id,nm:entry.nm,an:entry.an,bot:1,mt:0,cy:0,in:0,il:null}:{}), x: entry.x, y: entry.y, team: entry.team, position: entry.position, slot: entry.slot, ack: entry.ack, kickAck:entry.kickAck||0,kickOk:!!entry.kickOk, keeper: entry.position === 'keeper', slide: Math.max(0,(entry.slideUntil||0)-now()), slideCd:Math.max(0,(entry.slideReady||0)-now()), slideDx:entry.slideDx||0, slideDy:entry.slideDy||0 };
+      return { ...appearance, ...(entry.bot?{id:entry.id,nm:entry.nm,an:entry.an,bot:1,mt:0,cy:0,in:0,il:null}:{}), x: entry.x, y: entry.y, team: entry.team, position: entry.position, slot: entry.slot, ack: entry.ack, kickAck:entry.kickAck||0,kickOk:!!entry.kickOk, keeper: entry.position === 'keeper', slide: Math.max(0,(entry.slideUntil||0)-now()), slideCd:Math.max(0,(entry.slideReady||0)-now()), slideDx:entry.slideDx||0, slideDy:entry.slideDy||0, fall:Math.max(0,(entry.fallUntil||0)-now()), fallSide:entry.fallSide||1 };
     });
   }
 
@@ -145,7 +145,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
   }
   function catchBall(match, motion, t) {
     for (const body of motion) {
-      if (!body.keeper) continue;
+      if (!body.keeper || now()<(match.entries.get(body.id)?.fallUntil||0)) continue;
       const x = body.x0 + (body.x1 - body.x0) * t;
       const y = body.y0 + (body.y1 - body.y0) * t;
       if(releasedFrom(match,body,x,y))continue;
@@ -196,7 +196,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       entry.ack = 0;
       entry.sequenced = false;
       entry.pendingKick = null;
-      entry.pendingSlide=null; entry.slideUntil=entry.slideReady=0; entry.slideDx=entry.slideDy=0;
+      entry.pendingSlide=null; entry.slideUntil=entry.slideReady=0; entry.slideDx=entry.slideDy=0; entry.fallUntil=0; entry.fallSide=1;
       entry.botKick = null;
       entry.botBlocked = 0;
       entry.botDetour = null;
@@ -295,6 +295,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
   function kick(p, match, m) {
     const entry = match.entries.get(p.id);
     if(!entry)return false;
+    if(now()<(entry.fallUntil||0))return false;
     const throwing = match.holder === p.id;
     const controlled=match.control?.id===p.id;
     // Bola conduzida só sai por chute do dono ou por uma trombada registrada no passo físico.
@@ -386,7 +387,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     if (m.op === 'slide') {
       const e=match.entries.get(p.id),len=Math.hypot(m.dx,m.dy);
       if(!e||match.phase!=='playing'||m.match!==match.id||m.round!==match.round||!Number.isFinite(m.dx)||!Number.isFinite(m.dy)||len<0.01||len>1.21||
-        !Number.isSafeInteger(m.after)||m.after<e.ack||m.after>e.received||e.pendingSlide||time<(e.slideReady||0)||match.holder===e.id||match.control?.id===e.id)return;
+        !Number.isSafeInteger(m.after)||m.after<e.ack||m.after>e.received||e.pendingSlide||time<(e.slideReady||0)||time<(e.fallUntil||0)||match.holder===e.id||match.control?.id===e.id)return;
       e.pendingSlide={after:m.after,dx:m.dx/len,dy:m.dy/len};
       return;
     }
@@ -552,7 +553,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
         if (b.body.id === match.control.id) challenger = a;
         if(challenger){
           const carrier=challenger===a?b:a;
-          if(challenger.body.team===carrier.body.team)continue;
+          if(challenger.body.team===carrier.body.team||now()<(match.entries.get(challenger.body.id)?.fallUntil||0))continue;
           const bx=match.ball.x-challenger.x,by=match.ball.y-challenger.y;
           const ballDistance=Math.hypot(bx,by);
           const bodyContact=distance<=BODY*2+0.15 && ballDistance<=BODY+RADIUS+2;
@@ -568,7 +569,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
           const sliding=slide && now()<slide.slideUntil && slideToward>=0.05 &&
             distance<=SLIDE_TACKLE_BODY && ballDistance<=SLIDE_TACKLE_BALL;
           if(!sliding && !assisted && (locked || !bodyContact))continue;
-          if(!candidate||ballDistance<candidate.ballDistance)candidate={...challenger,distance,ballDistance,key,humanVsBot};
+          if(!candidate||ballDistance<candidate.ballDistance)candidate={...challenger,distance,ballDistance,key,humanVsBot,sliding,carrier};
         }
       }
     }
@@ -576,6 +577,10 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     if (!candidate) return;
     touching.add(candidate.key);
     const body = candidate.body;
+    if(candidate.sliding){
+      const victim=match.entries.get(candidate.carrier.body.id);
+      if(victim){victim.fallUntil=now()+FALL_MS;victim.fallSide=candidate.carrier.x>=candidate.x?1:-1;victim.slideUntil=0;victim.pendingSlide=null;victim.botKick=null;}
+    }
     // Preserve the actual contact side, rather than jumping to the new owner's facing.
     let dx = match.ball.x - candidate.x;
     let dy = match.ball.y - candidate.y;
@@ -595,6 +600,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     if (Math.hypot(ball.vx, ball.vy) > SPEED * 1.5) return false;
     let candidate = null;
     for (const body of motion) {
+      if(now()<(match.entries.get(body.id)?.fallUntil||0))continue;
       const point = bodyPoint(body, t);
       if(releasedFrom(match,body,point.x,point.y))continue;
       const distance = Math.hypot(ball.x - point.x, ball.y - point.y);
@@ -644,6 +650,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       if (catchBall(match, motion, t)) return;
       if (acquireControl(match, motion, t)) continue;
       for (const body of motion) {
+        if(now()<(match.entries.get(body.id)?.fallUntil||0))continue;
         const point = bodyPoint(body, t);
         if(releasedFrom(match,body,point.x,point.y))continue;
         collide(ball, point.x, point.y, body.vx, body.vy, BODY, BOUNCE_BODY);
@@ -801,9 +808,10 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
   // Resolve movement against solid player circles on each axis, preserving sliding.
   function clipPlayerAxis(match,entry,target,axis){
     const start=entry[axis], otherAxis=axis==='x'?'y':'x', d=target-start;
-    if(!d)return target;
+    const time=now();
+    if(!d||time<(entry.fallUntil||0))return target;
     for(const other of match.entries.values()){
-      if(other.id===entry.id)continue;
+      if(other.id===entry.id||time<(other.fallUntil||0))continue;
       const lateral=Math.abs(entry[otherAxis]-other[otherAxis]);
       if(lateral>=BODY*2)continue;
       const reach=Math.sqrt(BODY*BODY*4-lateral*lateral), rel=other[axis]-start;
@@ -820,18 +828,20 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       const p = players.get(entry.id);
       const input = entry.sequenced ? entry.inputs.shift() : null;
       const fresh = !entry.sequenced && now() - entry.inputAt <= 250;
-      const ai=entry.bot?botInput(match,entry):null;
+      const fallen=now()<(entry.fallUntil||0);
+      const ai=entry.bot&&!fallen?botInput(match,entry):null;
       let dx = ai?ai.dx:input ? input.dx : (fresh ? entry.dx : 0);
       let dy = ai?ai.dy:input ? input.dy : (fresh ? entry.dy : 0);
       if (input) entry.ack = input.seq;
       if(entry.pendingSlide && entry.ack>=entry.pendingSlide.after){
         const req=entry.pendingSlide;entry.pendingSlide=null;
-        if(match.holder!==entry.id&&match.control?.id!==entry.id&&now()>=(entry.slideReady||0)){
+        if(!fallen&&match.holder!==entry.id&&match.control?.id!==entry.id&&now()>=(entry.slideReady||0)){
           entry.slideUntil=now()+SLIDE_MS;entry.slideReady=now()+SLIDE_CD;entry.slideDx=req.dx;entry.slideDy=req.dy;
         }
       }
       // Keep the slide moving even when the movement stick is released.
       if(now()<(entry.slideUntil||0)&&match.holder!==entry.id&&match.control?.id!==entry.id){dx=entry.slideDx;dy=entry.slideDy;}
+      if(fallen){dx=0;dy=0;}
       const x0 = entry.x;
       const y0 = entry.y;
       const limits = match.holder === entry.id ? keeperArea(entry.team) : FIELD;

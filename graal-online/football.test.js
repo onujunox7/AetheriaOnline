@@ -1095,7 +1095,7 @@ test('slide steals a nearby controlled ball before body collision',()=>{
      f.request(2,'slide',{match:st.match,round:st.round,after:0,dx:dx/d,dy:dy/d});tried=true;
    }
    f.request(2,'move',{dx:dx/d,dy:dy/d}); f.advance(50);
-   if(f.latest().owner===2){assert.ok(tried);assert.ok(gap<=22+6.25);return;}
+   if(f.latest().owner===2){assert.ok(tried);assert.ok(gap<=22+6.25);const victim=()=>f.latest().players.find(p=>p.id===1);assert.equal(victim().fall,450);const pos={x:victim().x,y:victim().y};f.move(1,1,0,5);assert.equal(victim().x,pos.x);assert.equal(victim().y,pos.y);assert.ok(victim().fall>0);f.move(1,0,1,5);assert.equal(victim().fall,0);assert.ok(victim().y>pos.y);return;}
  }
  assert.fail('nearby slide should win possession');
 });
