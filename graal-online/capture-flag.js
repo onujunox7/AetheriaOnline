@@ -59,6 +59,7 @@ module.exports=function createCaptureFlag({players,send,authorized,viewPlayer=p=
  const live=p=>!!p&&players.get(p.id)===p&&p.ws.readyState===1&&authorized(p);
  const emit=(p,m)=>{if(p?.ws.readyState===1)send(p.ws,{t:'ctf',...m});};
  const error=(p,message)=>emit(p,{op:'error',message});
+ const lobby=require('./match-room-lobby')({players,emit,eligible:p=>canJoin(p),now,legacyBusy:p=>queue.has(p.id)||members.has(p.id),isRunning:match=>matches.has(match.id),launch:(choices,duration)=>start(new Map(choices),duration),onQueue:(p,v)=>{if(p)p.ctfQueued=v;}});
  const count=team=>[...queue.values()].filter(q=>q.team===team).length;
  const canJoin=p=>live(p)&&eligible(p)&&p.ok&&!p.hid&&!p.in&&!p.spar&&!p.sparPending&&!p.football&&!p.fishing&&!p.mt&&!p.cy&&p.hp>0&&Number.isFinite(p.x)&&Number.isFinite(p.y);
  const queuePacket=id=>({op:'queue',supported:1,joined:queue.has(id),team:queue.get(id)?.team??-1,teams:[count(0),count(1)],capacity:TEAM_SIZE,starts:Math.max(0,queueUntil-now())});
@@ -82,14 +83,14 @@ module.exports=function createCaptureFlag({players,send,authorized,viewPlayer=p=
  function state(match){
   const time=now();return {op:'state',match:match.id,phase:match.phase,field:FIELD,outline:OUTLINE,obstacles:OBSTACLES,bases:BASES,
    flags:match.flags.map(f=>({team:f.team,x:f.x,y:f.y,carrier:f.carrier,returning:Math.max(0,f.returnAt-time)})),score:[...match.score],target:TARGET,
-   remaining:Math.max(0,(match.ends||time+DURATION)-time),wait:Math.max(0,match.until-time),winner:match.winner??-1,notice:match.notice||'',
+   remaining:Math.max(0,(match.ends||time+match.duration)-time),wait:Math.max(0,match.until-time),winner:match.winner??-1,notice:match.notice||'',
    players:[...match.entries.values()].map(e=>({...viewPlayer(players.get(e.id)),id:e.id,team:e.team,x:e.x,y:e.y,hp:e.hp,hm:HP,ack:e.ack,
     face:e.face,an:(e.hp===0?'Hurt_':time<e.attackUntil?'Attack_':e.dir.x||e.dir.y?'Run_':'Idle_')+['Up','Left','Down','Right'][e.face],
     speed:flagFor(match,e.id)?SPEED*0.82:SPEED,inv:Math.max(0,e.hitUntil-time),wet:inWater(e)?1:0,sw:inWater(e)?1:0,respawn:Math.max(0,e.respawnAt-time)}))};
  }
  function snapshot(match){
   for(const e of match.entries.values()){const p=players.get(e.id);if(p){p.x=e.x;p.y=e.y;p.hp=e.hp;p.hm=HP;}}
-  const packet=state(match);for(const id of match.entries.keys())emit(players.get(id),packet);match.sent=now();
+  const packet=state(match);for(const id of match.entries.keys())emit(players.get(id),packet);match.sent=now();lobby.snapshot(match,packet);
  }
  function restore(p,entry,reason,winner=-1){
   members.delete(entry.id);if(!p)return;Object.assign(p,entry.back,{ctf:null,ctfQueued:false});
@@ -101,19 +102,19 @@ module.exports=function createCaptureFlag({players,send,authorized,viewPlayer=p=
   if(reason==='forfeit')match.winner=[...match.entries.values()][0]?.team??-1;
   for(const entry of match.entries.values()){entry.inputs=[];entry.dir={x:0,y:0};}snapshot(match);
  }
- function start(){
+ function start(choices=queue,duration=DURATION){
   const entries=new Map(),id='ctf-'+nextId++;
-  for(const [pid,choice]of queue){const p=players.get(pid);if(canJoin(p)){
+  for(const [pid,choice]of choices){const p=players.get(pid);if(canJoin(p)){
    entries.set(pid,{id:pid,team:choice.team,back:{x:p.x,y:p.y,hp:p.hp,hm:p.hm,an:p.an,mt:p.mt,cy:p.cy},
     hp:HP,x:0,y:0,face:choice.team===0?3:1,seq:0,ack:0,inputs:[],dir:{x:0,y:0},lastInput:now(),attackAt:-1000,attackUntil:0});
-  }else{if(p)p.ctfQueued=false;queue.delete(pid);}}
-  if(![0,1].every(team=>[...entries.values()].some(e=>e.team===team))){queueState();return;}
-  const match={id,entries,score:[0,0],flags:BASES.map((base,team)=>({...base,team,carrier:0,returnAt:0})),phase:'countdown',until:now()+3000,ends:0,stepped:now(),sent:0};
+  }else{if(p)p.ctfQueued=false;if(choices===queue)queue.delete(pid);}}
+  if(![0,1].every(team=>[...entries.values()].some(e=>e.team===team))){if(choices===queue)queueState();return;}
+  const match={id,entries,score:[0,0],flags:BASES.map((base,team)=>({...base,team,carrier:0,returnAt:0})),phase:'countdown',until:now()+3000,ends:0,stepped:now(),sent:0,duration};
   matches.set(id,match);
   for(const entry of entries.values()){
    const p=players.get(entry.id);queue.delete(entry.id);members.set(entry.id,id);p.ctf=id;p.ctfQueued=false;p.hm=HP;p.hp=HP;p.mt=0;p.cy=0;p.ac=0;
    spawn(match,entry);p.x=entry.x;p.y=entry.y;
-  }queueUntil=0;queueState();snapshot(match);
+  }if(choices===queue){queueUntil=0;queueState();}snapshot(match);return match;
  }
  function leave(id,reason='left'){
   const p=players.get(id);if(queue.delete(id)){if(p)p.ctfQueued=false;queueState();emit(p,queuePacket(id));}
@@ -185,6 +186,8 @@ module.exports=function createCaptureFlag({players,send,authorized,viewPlayer=p=
  function handle(p,message){
   if(!live(p))return;
   const time=now(),rate=rates.get(p.id)||{at:time,count:0};if(time-rate.at>=1000){rate.at=time;rate.count=0;}rates.set(p.id,rate);if(++rate.count>40)return;
+  if(lobby.handle(p,message))return;
+  if(message.op==='join'&&lobby.has(p))return error(p,'Saia da sala antes de entrar na fila.');
   if(message.op==='get'){emit(p,queuePacket(p.id));const match=matches.get(members.get(p.id));if(match)emit(p,state(match));return;}
   if(message.op==='leave'){leave(p.id);return;}
   if(message.op==='join'){
@@ -202,13 +205,14 @@ module.exports=function createCaptureFlag({players,send,authorized,viewPlayer=p=
   else if(message.op==='drop'){drop(match,p.id);snapshot(match);}
  }
  function tick(){
+  lobby.tick();
   const time=now();
   for(const id of [...queue.keys()])if(!canJoin(players.get(id)))leave(id,'unavailable');
   if(queueUntil&&time>=queueUntil)start();
   for(const match of matches.values()){
    for(const id of [...match.entries.keys()])if(!live(players.get(id)))leave(id,'disconnect');
    if(!matches.has(match.id))continue;
-   if(match.phase==='countdown'&&time>=match.until){match.phase='playing';match.ends=time+DURATION;match.stepped=time;}
+   if(match.phase==='countdown'&&time>=match.until){match.phase='playing';match.ends=time+match.duration;match.stepped=time;}
    if(match.phase==='playing'){
     let steps=Math.min(4,Math.floor((time-match.stepped)/STEP));while(steps-->0&&match.phase==='playing'){match.stepped+=STEP;step(match);}
     if(time-match.stepped>200)match.stepped=time;
@@ -218,7 +222,7 @@ module.exports=function createCaptureFlag({players,send,authorized,viewPlayer=p=
    if(time-match.sent>=100)snapshot(match);
   }
  }
- return {handle,tick,has:p=>!!p&&(queue.has(p.id)||members.has(p.id)),disconnect:id=>{leave(id,'disconnect');rates.delete(id);}};
+ return {handle,tick,has:p=>!!p&&(queue.has(p.id)||members.has(p.id)||lobby.has(p)),disconnect:id=>{lobby.disconnect(id);leave(id,'disconnect');rates.delete(id);}};
 };
 module.exports.RULES={FIELD,OUTLINE,OBSTACLES,BASES,TEAM_SIZE,HP,DAMAGE,STEP,SPEED,DURATION,TARGET,CAPTURE_RADIUS,SWORD_FRAMES};
 module.exports.isBlocked=blocked;

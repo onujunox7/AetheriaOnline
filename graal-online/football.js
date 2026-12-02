@@ -41,6 +41,13 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     !p.mt && !p.cy && p.hp > 0 && Number.isFinite(p.x) && Number.isFinite(p.y);
   const emit = (p, data) => { if (p && p.ws.readyState === 1) send(p.ws, { t: 'football', ...data }); };
   const error = (p, message) => emit(p, { op: 'error', message });
+  const lobby = require('./match-room-lobby')({players,emit,eligible,now,legacyBusy:p=>queue.has(p.id)||members.has(p.id),
+    isRunning:match=>matches.has(match.id),launch:(choices,duration)=>{
+      const assigned=[0,0], roles=[['attacker',0],['midfielder',0],['keeper',0],['attacker',1],['midfielder',1]];
+      const entries=new Map(choices.map(([id,m])=>{const [position,slot]=roles[assigned[m.team]++];return [id,{team:m.team,position,slot}];}));
+      return start([...entries.keys()],entries,duration);
+    }});
+
 
   function freeSlot(entries, team, position, exclude) {
     const used = new Set([...entries].filter(([id, entry]) => id !== exclude && entry.team === team && entry.position === position).map(([, entry]) => entry.slot));
@@ -80,7 +87,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       op: 'state', match: match.id, movement: 3, selection: 1, formation: 1, round: match.round,
       phase: match.phase, field: FIELD, score: [...match.score], holder: match.holder, hold: match.hold,
       owner: match.control ? match.control.id : 0,
-      remaining: match.ends ? Math.max(0, match.ends - time) : DURATION,
+      remaining: match.ends ? Math.max(0, match.ends - time) : match.duration,
       wait: Math.max(0, match.until - time), ball: { x: match.ball.x, y: match.ball.y },
       bv: { x: Math.round(match.ball.vx * 10) / 10, y: Math.round(match.ball.vy * 10) / 10 },
       players: roster(match), reason: match.reason || '', winner: match.winner ?? -1
@@ -96,6 +103,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       emit(p, { ...data, rtt });
     }
     match.sent = now();
+    lobby.snapshot(match,data);
   }
 
   function keeperArea(team) {
@@ -174,15 +182,15 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     match.ball = { x: FIELD.x + FIELD.w / 2, y: FIELD.y + FIELD.h / 2, vx: 0, vy: 0 };
   }
 
-  function start(ids) {
+  function start(ids, choices = queue, duration = DURATION) {
     const match = {
       id: 'football-' + nextId++, entries: new Map(), score: [0, 0],
-      phase: 'kickoff', until: now() + 3000, ends: 0, stepped: now(), sent: 0
+      phase: 'kickoff', until: now() + 3000, ends: 0, stepped: now(), sent: 0, duration
     };
     for (let index = 0; index < ids.length; index++) {
       const p = players.get(ids[index]);
-      const choice = queue.get(p.id);
-      queue.delete(p.id);
+      const choice = choices.get(p.id);
+      if(choices===queue) queue.delete(p.id);
       const entry = { id: p.id, team: choice.team, position: choice.position, slot: choice.slot, kickAt: -Infinity,
         back: { x: p.x, y: p.y, an: p.an, in: p.in || 0, il: p.il || null } };
       match.entries.set(p.id, entry);
@@ -194,8 +202,8 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     matches.set(match.id, match);
     reset(match);
     snapshot(match);
-    queueUntil = 0;
-    queueState();
+    if(choices===queue){queueUntil = 0;queueState();}
+    return match;
   }
 
   function finish(match, reason, winner) {
@@ -279,6 +287,8 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     let rate = rates.get(p.id);
     if (!rate || time - rate.at >= 1000) { rate = { at: time, n: 0 }; rates.set(p.id, rate); }
     if (++rate.n > 50) return;
+    if(lobby.handle(p,m))return;
+    if(m.op==='join'&&lobby.has(p))return error(p,'Saia da sala antes de entrar na fila.');
     if (m.op === 'leave') return leave(p.id);
     const match = members.get(p.id);
     if (m.op === 'get') {
@@ -612,6 +622,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
   }
 
   function tick() {
+    lobby.tick();
     const time = now();
     let changed = false;
     for (const id of queue.keys()) if (!eligible(players.get(id))) {
@@ -640,7 +651,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       }
       if ((match.phase === 'kickoff' || match.phase === 'goal') && time >= match.until) {
         match.phase = 'playing';
-        if (!match.ends) match.ends = time + DURATION;
+        if (!match.ends) match.ends = time + match.duration;
         match.stepped = time;
         snapshot(match);
       }
@@ -660,8 +671,8 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
 
   return {
     handle, tick,
-    has: p => !!p && (queue.has(p.id) || members.has(p.id)),
-    disconnect(id) { leave(id, 'disconnect'); rates.delete(id); }
+    has: p => !!p && (queue.has(p.id) || members.has(p.id) || lobby.has(p)),
+    disconnect(id) { lobby.disconnect(id); leave(id, 'disconnect'); rates.delete(id); }
   };
 };
 

@@ -1,12 +1,16 @@
 'use strict';
 
-// Basquete online em times (3x3 por padrão). O servidor simula jogadores, bola, cestas e cronômetro.
+const crypto = require('crypto');
+
+// Basquete online por salas (1v1 a 5v5). Cada sala tem a sua partida; o servidor simula jogadores, bola, cestas e cronômetro.
 // As coordenadas da quadra ficam no espaço do interior onde a partida acontece (court).
 // As partidas marcam p.football com o id da partida: os guardas de movimento, visibilidade e Spar
 // que já tratam o futebol também isolam o jogador no basquete.
 
 const COURT = Object.freeze({ x: 0, y: 0, w: 480, h: 288 });
-const TEAM_SIZE = 3;
+const SIZES = [1, 2, 3, 4, 5];                       // modos: 1v1 ... 5v5
+const DURATIONS = [120, 180, 240, 300, 420, 600];    // durações permitidas (s)
+const MAX_ROOMS = 12;                                // salas simultâneas
 const STEP = 50;
 const DURATION = 240000;
 const TARGET = 21;            // vence quem chegar primeiro a este placar
@@ -40,15 +44,17 @@ const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
 module.exports = function createBasketball({ players, send, authorized, viewPlayer, blocksMove = () => false, now = Date.now,
   random = Math.random, court = COURT, interior = false, canEnter = interior ? (p => !!p.in) : (p => !p.in), conflict = () => false }) {
-  const queue = new Map();
-  const matches = new Map();
-  const members = new Map();
+  const rooms = new Map();    // id da sala -> sala
+  const roomOf = new Map();   // id do jogador -> sala em que ele está (aguardando ou jogando)
+  const watchOf = new Map();  // id do jogador -> id da sala que ele assiste
+  const members = new Map();  // id do jogador -> partida em andamento
   const rates = new Map();
+  const guesses = new Map();  // id do jogador -> { n, until } (tentativas de senha)
   let nextId = 1;
   let nextBot = 0;
-  let queueUntil = 0;
-  let queueSeq = 0;      // ordem de chegada na fila (posição = ranking por esta ordem)
-  let breakUntil = 0;    // a quadra só recebe a próxima partida depois deste instante (intervalo entre partidas)
+  let nextRoom = 1;
+  let orderSeq = 0;
+  let dirty = true;
   let lobbySent = 0;
 
   const centerX = court.x + court.w / 2;
@@ -85,53 +91,98 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
   const error = (p, message) => emit(p, { op: 'error', message });
   const notice = (p, message) => emit(p, { op: 'notice', message });
 
-  function freeSlot(entries, team, exclude) {
-    const used = new Set([...entries].filter(([id, entry]) => id !== exclude && entry.team === team).map(([, entry]) => entry.slot));
-    for (let slot = 0; slot < TEAM_SIZE; slot++) if (!used.has(slot)) return slot;
+  const sha = (salt, text) => crypto.createHash('sha256').update(salt + '\u0000' + text).digest();
+  const passwordOk = (room, text) => !room.salt || crypto.timingSafeEqual(sha(room.salt, String(text ?? '').slice(0, 32)), room.hash);
+  // Limita chutes de senha: 5 erros seguidos bloqueiam novas tentativas por 30 s.
+  // O bloqueio vem antes da conferência: durante os 30 s nem a senha certa passa, senão dá para adivinhar sem limite.
+  function passwordError(p, room, text) {
+    if (!room.salt) return '';
+    const time = now();
+    const guess = guesses.get(p.id) || { n: 0, until: 0 };
+    if (guess.until > time) return 'Muitas tentativas. Aguarde alguns segundos.';
+    if (passwordOk(room, text)) { guesses.delete(p.id); return ''; }
+    guess.n++;
+    if (guess.n >= 5) { guess.n = 0; guess.until = time + 30000; }
+    guesses.set(p.id, guess);
+    return 'Senha incorreta.';
+  }
+
+  const inGym = p => live(p) && !!p.ok && canEnter(p);
+  const statusOf = room => (!room.match ? 'waiting' : (room.match.phase === 'finished' ? 'finished' : 'playing'));
+
+  function freeSlot(room, team, exclude) {
+    const used = new Set([...room.members].filter(([id, entry]) => id !== exclude && entry.team === team).map(([, entry]) => entry.slot));
+    for (let slot = 0; slot < room.size; slot++) if (!used.has(slot)) return slot;
     return -1;
   }
 
-  // Espectadores: quem está no ginásio e não joga (inclui quem espera na fila). Admins ocultos não contam.
-  const spectators = () => { let n = 0; for (const p of players.values()) if (watching(p) && !p.hid) n++; return n; };
+  // Espectadores da sala: quem está no ginásio e escolheu assisti-la. Admins ocultos não contam.
+  function spectatorsOf(room) {
+    let n = 0;
+    for (const [id, roomId] of watchOf) if (roomId === room.id) { const p = players.get(id); if (p && !p.hid && watching(p)) n++; }
+    return n;
+  }
 
-  function queuePacket(id) {
+  function startError(room) {
+    if (room.match) return 'A partida já começou.';
+    if (!room.members.size) return 'A sala está vazia.';
+    const teams = [0, 0];
+    for (const entry of room.members.values()) teams[entry.team]++;
+    if (!room.bots && (!teams[0] || !teams[1])) return 'Precisa de ao menos um jogador em cada time (ou ative os bots).';
+    return '';
+  }
+
+  function summary(room) {
+    const host = players.get(room.host);
+    return { id: room.id, name: room.name, host: room.host, hostName: String(host?.nm || 'Jogador'), size: room.size, duration: room.duration,
+      players: room.members.size, max: room.size * 2, spectators: spectatorsOf(room), status: statusOf(room), lock: !!room.salt, bots: room.bots };
+  }
+
+  function detail(room, viewerId) {
     const lineups = [[], []];
-    const line = [];
-    [...queue].sort((a, b) => a[1].order - b[1].order).forEach(([memberId, choice], index) => {
-      const entry = { id: memberId, nm: String(players.get(memberId)?.nm || 'Jogador'), team: choice.team, slot: choice.slot, pos: index + 1 };
-      lineups[choice.team].push(entry);
-      line.push(entry);
-    });
-    const choice = queue.get(id);
-    const busy = matches.size > 0;
-    return { op: 'queue', size: TEAM_SIZE, lineups, line, count: queue.size, busy, spectators: spectators(),
-      position: choice ? line.findIndex(entry => entry.id === id) + 1 : 0,
-      starts: busy || !queueUntil ? 0 : Math.max(0, queueUntil - now()),
-      joined: !!choice, team: choice ? choice.team : -1, slot: choice ? choice.slot : -1 };
+    for (const [id, entry] of [...room.members].sort((a, b) => a[1].order - b[1].order)) {
+      lineups[entry.team].push({ id, nm: String(players.get(id)?.nm || 'Jogador'), slot: entry.slot, host: id === room.host });
+    }
+    const mine = room.members.get(viewerId);
+    return { ...summary(room), lineups, team: mine ? mine.team : -1, isHost: viewerId === room.host, canStart: viewerId === room.host && startError(room) === '' };
   }
 
-  // Avisa a fila e a plateia do ginásio (quem espera também assiste).
-  function queueState() {
-    const teams = new Set([...queue.values()].map(choice => choice.team));
-    if (teams.size < 2 || matches.size) queueUntil = 0;
-    else if (!queueUntil) queueUntil = Math.max(now() + COUNTDOWN, breakUntil);
-    for (const p of players.values()) if (queue.has(p.id) || watching(p)) emit(p, queuePacket(p.id));
+  function lobbyPacket(p) {
+    const room = roomOf.get(p.id);
+    return { op: 'lobby', rooms: [...rooms.values()].sort((a, b) => a.id - b.id).map(summary), room: room ? detail(room, p.id) : null,
+      watching: watchOf.get(p.id) || 0, sizes: SIZES, durations: DURATIONS, limit: MAX_ROOMS };
   }
 
-  // A quadra ficou livre: o intervalo de 10 s vale entre partidas reais (o treino com bots não gera intervalo).
-  function dropMatch(match) {
-    matches.delete(match.id);
-    if (!match.practice) breakUntil = now() + COUNTDOWN;
-    queueUntil = 0;
-    queueState();
+  // Lista de salas para quem está no ginásio e não está em partida (quem joga recebe 'state').
+  function lobbyState() {
+    dirty = false;
+    lobbySent = now();
+    for (const p of players.values()) if (inGym(p) && !members.has(p.id)) emit(p, lobbyPacket(p));
   }
+
+  function closeRoom(room) {
+    rooms.delete(room.id);
+    for (const id of [...room.members.keys()]) roomOf.delete(id);
+    for (const [id, roomId] of [...watchOf]) {
+      if (roomId !== room.id) continue;
+      watchOf.delete(id);
+      notice(players.get(id), 'A sala foi fechada.');
+    }
+    dirty = true;
+  }
+
+  // Os bots usam a aparência de algum jogador real da partida.
+  const ownerOf = match => {
+    for (const entry of match.entries.values()) if (!entry.bot && players.get(entry.id)) return players.get(entry.id);
+    return null;
+  };
 
   function roster(match) {
-    const owner = match.practice ? players.get(match.owner) : null;
+    const owner = ownerOf(match);
     const list = [];
     for (const entry of match.entries.values()) {
       if (entry.bot) {
-        // Bot do treino: aparece como um jogador comum, com a aparência de quem treina e o nome "Bot N".
+        // Bot: aparece como um jogador comum, com a aparência de quem está na partida e o nome "Bot N".
         if (owner) list.push({ ...viewPlayer(owner), id: entry.id, nm: entry.nm, an: entry.an, ia: entry.an, mt: 0, bl: 0, bp: undefined,
           ba: undefined, bw: undefined, bx: undefined, by: undefined, r: undefined, ctf: undefined, cy: 0, x: entry.x, y: entry.y,
           team: entry.team, slot: entry.slot, ack: 0 });
@@ -151,47 +202,45 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
 
   function state(match) {
     const time = now();
+    const room = match.room;
     return {
-      op: 'state', match: match.id, movement: 1, round: match.round, phase: match.phase,
+      op: 'state', match: match.id, room: room.id, name: room.name, size: room.size, movement: 1, round: match.round, phase: match.phase,
       court, hoops, arc: ARC, target: TARGET, score: [...match.score], holder: match.holder,
-      remaining: match.ends ? Math.max(0, match.ends - time) : DURATION,
+      remaining: match.ends ? Math.max(0, match.ends - time) : match.duration,
       wait: Math.max(0, match.until - time), ball: { x: match.ball.x, y: match.ball.y, z: ballZ(match) },
       bv: { x: Math.round(match.ball.vx * 10) / 10, y: Math.round(match.ball.vy * 10) / 10 },
       shot: match.shot ? { team: match.shot.team, points: match.shot.points, from: match.shot.from, to: match.shot.to,
         elapsed: time - match.shot.t0, dur: match.shot.dur } : null,
       players: roster(match), reason: match.reason || '', winner: match.winner ?? -1,
-      spectators: spectators(), waiting: queue.size
+      spectators: spectatorsOf(room)
     };
   }
 
-  // Plateia: quem está dentro do ginásio mas fora de qualquer partida/fila de jogo assiste à partida em destaque
-  // (a real tem prioridade sobre o treino com bots). Os jogadores da partida ficam isolados dos demais (p.football),
-  // então o espectador recebe o estado por aqui e também os jogadores no 'st' do servidor (ver watchView).
-  const watching = p => live(p) && !!p.ok && canEnter(p) && !members.has(p.id) && !p.football && !p.ctf;
-
-  function featured() {
-    let best = null;
-    for (const match of matches.values()) if (!best || (best.practice && !match.practice)) best = match;
-    return best;
-  }
+  // Plateia: quem está no ginásio, fora de qualquer sala, e escolheu assistir a uma sala. Cada partida é uma instância
+  // separada (p.football = id da partida): os jogadores de uma sala só enxergam a plateia dessa mesma sala.
+  const watching = p => !!p && watchOf.has(p.id) && inGym(p) && !roomOf.has(p.id) && !members.has(p.id) && !p.football && !p.ctf;
 
   // Os remotos esperam in/ix/iy; as posições do servidor já são as do interior (sem o OFF_Y).
   const remoteView = list => list.map(entry => (interior ? { ...entry, in: 1, ix: entry.x, iy: entry.y } : entry));
 
   function spectate(match, data) {
-    if (match !== featured()) return;
     // Mesma cadência de quem joga (20/s): a plateia vê o jogo sem atraso.
     const packet = { ...data, op: 'watch', players: remoteView(data.players) };
-    for (const p of players.values()) if (watching(p)) emit(p, packet);
+    for (const [id, roomId] of watchOf) {
+      if (roomId !== match.room.id) continue;
+      const p = players.get(id);
+      if (watching(p)) emit(p, packet);
+    }
   }
 
-  // Plateia e jogadores da partida em destaque ocupam o mesmo espaço visível (o isolamento por p.football continua
-  // valendo para o resto do mundo): a plateia vê o jogo e quem joga vê a plateia, ambos em tempo real pelos 'pu'/'st' normais.
+  // Jogadores de uma partida e a plateia dessa mesma sala se enxergam (o isolamento por p.football continua valendo
+  // para o resto do mundo): a plateia vê o jogo e quem joga vê a plateia, em tempo real pelos 'pu'/'st' normais.
   function sees(a, b) {
-    const match = featured();
-    if (!match || !a || !b) return false;
-    if (members.get(a.id) === match) return watching(b);
-    if (members.get(b.id) === match) return watching(a);
+    if (!a || !b) return false;
+    const ma = members.get(a.id);
+    const mb = members.get(b.id);
+    if (ma && !mb) return watchOf.get(b.id) === ma.room.id && watching(b);
+    if (mb && !ma) return watchOf.get(a.id) === mb.room.id && watching(a);
     return false;
   }
 
@@ -258,45 +307,41 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
     if (starter) give(match, starter);
   }
 
-  function start(ids) {
-    if (matches.size) return;   // a quadra é uma só: uma partida por vez
-    const match = { id: 'basketball-' + nextId++, entries: new Map(), score: [0, 0], phase: 'tipoff', until: now() + 3000,
-      ends: 0, stepped: now(), sent: 0, possession: 0 };
-    for (const id of ids) {
+  // Inicia a partida da sala: todos os jogadores da sala entram; com bots ativados, as vagas vazias dos dois times são preenchidas.
+  function start(room) {
+    if (room.match) return;
+    const match = { id: 'basketball-' + nextId++, room, entries: new Map(), score: [0, 0], phase: 'tipoff', until: now() + 3000,
+      ends: 0, duration: room.duration * 1000, stepped: now(), sent: 0, possession: 0 };
+    for (const [id, entry] of room.members) {
       const p = players.get(id);
-      const choice = queue.get(id);
-      if (!p || !choice) continue;
-      queue.delete(id);
-      match.entries.set(id, { id, team: choice.team, slot: choice.slot, back: capture(p) });
+      if (!p) continue;
+      match.entries.set(id, { id, team: entry.team, slot: entry.slot, back: capture(p) });
       members.set(id, match);
       p.football = match.id;
+      watchOf.delete(id);
     }
-    matches.set(match.id, match);
-    reset(match, 0);
-    snapshot(match);
-    queueUntil = 0;
-    queueState();
-  }
-
-  // Treino: o jogador entra sozinho no time escolhido e os bots completam os dois times. Começa na hora e acaba
-  // quando o jogador sai (os bots não contam como jogadores reais).
-  function practice(p, team) {
-    if (queue.delete(p.id)) queueState();
-    const match = { id: 'basketball-' + nextId++, entries: new Map(), score: [0, 0], phase: 'tipoff', until: now() + 3000,
-      ends: 0, stepped: now(), sent: 0, possession: team, practice: true, owner: p.id };
-    match.entries.set(p.id, { id: p.id, team, slot: 0, back: capture(p) });
-    members.set(p.id, match);
-    p.football = match.id;
-    let number = 0;
-    for (let side = 0; side < 2; side++) {
-      for (let slot = side === team ? 1 : 0; slot < TEAM_SIZE; slot++) {
-        const id = --nextBot;
-        match.entries.set(id, { id, team: side, slot, bot: true, nm: 'Bot ' + (++number), back: null });
+    if (room.bots) {
+      let number = 0;
+      for (let side = 0; side < 2; side++) {
+        const used = new Set([...match.entries.values()].filter(entry => entry.team === side).map(entry => entry.slot));
+        for (let slot = 0; slot < room.size; slot++) {
+          if (used.has(slot)) continue;
+          const id = --nextBot;
+          match.entries.set(id, { id, team: side, slot, bot: true, nm: 'Bot ' + (++number), back: null });
+        }
       }
     }
-    matches.set(match.id, match);
-    reset(match, team);
+    room.match = match;
+    reset(match, 0);
     snapshot(match);
+    dirty = true;
+  }
+
+  // A partida acabou: os bots saem e a sala volta a aguardar (os jogadores continuam nela para uma revanche).
+  function dropMatch(match) {
+    for (const entry of [...match.entries.values()]) if (entry.bot) match.entries.delete(entry.id);
+    if (match.room.match === match) match.room.match = null;
+    dirty = true;
   }
 
   function finish(match, reason, winner) {
@@ -308,6 +353,7 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
     match.winner = winner;
     match.until = now() + 4000;
     snapshot(match);
+    dirty = true;
   }
 
   function returnPlayer(match, entry, reason) {
@@ -326,27 +372,46 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
       score: [...match.score], winner: match.winner ?? -1 });
   }
 
+  function endMatch(match, reason) {
+    for (const entry of [...match.entries.values()]) returnPlayer(match, entry, reason);
+    dropMatch(match);
+  }
+
+  function promoteHost(room) {
+    if (room.members.has(room.host)) return;
+    const next = [...room.members].sort((a, b) => a[1].order - b[1].order)[0];
+    if (next) room.host = next[0];
+  }
+
+  // Sai da sala, da partida ou da plateia. O anfitrião que sai passa a sala ao jogador mais antigo; sala vazia fecha.
   function leave(id, reason = 'leave') {
     const p = players.get(id);
-    const queued = queue.delete(id);
-    if (queued) queueState();
+    if (watchOf.delete(id)) dirty = true;
+    const room = roomOf.get(id);
+    if (!room) { if (p) emit(p, lobbyPacket(p)); return; }
     const match = members.get(id);
-    if (!match) { emit(p, queuePacket(id)); return; }
-    returnPlayer(match, match.entries.get(id), reason);
-    if (match.practice) {
-      // Treino: sem o jogador não há partida. Os bots saem junto.
-      for (const entry of [...match.entries.values()]) returnPlayer(match, entry, reason);
-      dropMatch(match);
+    if (match) returnPlayer(match, match.entries.get(id), reason);
+    room.members.delete(id);
+    roomOf.delete(id);
+    dirty = true;
+    if (!room.members.size) {
+      if (room.match) endMatch(room.match, reason);
+      closeRoom(room);
+      if (p) emit(p, lobbyPacket(p));
       return;
     }
-    if (!match.entries.size) { dropMatch(match); return; }
-    const teams = [0, 0];
-    for (const entry of match.entries.values()) teams[entry.team]++;
-    if (!teams[0] || !teams[1]) finish(match, 'forfeit', teams[0] ? 0 : 1);
-    else {
-      if (!match.holder && !match.shot && match.phase === 'playing') match.ball.vx = match.ball.vy = 0;
-      snapshot(match);
+    promoteHost(room);
+    const current = room.match;
+    if (current && current.phase !== 'finished') {
+      const teams = [0, 0];
+      for (const entry of current.entries.values()) teams[entry.team]++;
+      if (!teams[0] || !teams[1]) finish(current, 'forfeit', teams[0] ? 0 : 1);
+      else {
+        if (!current.holder && !current.shot && current.phase === 'playing') current.ball.vx = current.ball.vy = 0;
+        snapshot(current);
+      }
     }
+    if (p) emit(p, lobbyPacket(p));
   }
 
   function direction(entry, m) {
@@ -428,6 +493,11 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
     snapshot(match);
   }
 
+  const cleanName = (value, fallback) => {
+    const text = String(value ?? '').replace(/[\u0000-\u001f\u007f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 24);
+    return text || fallback;
+  };
+
   function handle(p, m) {
     if (!live(p)) return;
     const time = now();
@@ -436,33 +506,89 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
     if (++rate.n > 50) return;
     if (m.op === 'leave') return leave(p.id);
     const match = members.get(p.id);
-    if (m.op === 'get') {
+    const room = roomOf.get(p.id);
+    if (m.op === 'get' || m.op === 'rooms') {
       if (match) return emit(p, state(match));
-      return emit(p, queuePacket(p.id));
+      return emit(p, lobbyPacket(p));
     }
-    if (m.op === 'join') {
-      if (m.version !== 1) return error(p, 'Atualize o jogo para jogar basquete.');
-      if (match) return emit(p, state(match));
-      if (!Number.isInteger(m.team) || m.team < 0 || m.team > 1) return error(p, 'Escolha o time antes de entrar na fila.');
+    if (m.op === 'unwatch') {
+      if (watchOf.delete(p.id)) dirty = true;
+      return emit(p, lobbyPacket(p));
+    }
+    if (m.op === 'create' || m.op === 'join' || m.op === 'watch') {
+      if (m.version !== 2) return error(p, 'Atualize o jogo para usar as salas de basquete.');
+      if (m.op === 'watch') {
+        if (match || room) return error(p, 'Saia da sua sala antes de assistir a outra.');
+        if (!inGym(p) || p.football || p.ctf || conflict(p)) return error(p, 'Entre na Quadra de Basquete pelo menu Mundos para assistir.');
+        const target = rooms.get(Number(m.room));
+        if (!target) return error(p, 'Essa sala não existe mais.');
+        const wrong = passwordError(p, target, m.password);
+        if (wrong) return error(p, wrong);
+        watchOf.set(p.id, target.id);
+        dirty = true;
+        if (target.match) emit(p, { ...state(target.match), op: 'watch', players: remoteView(roster(target.match)) });
+        return emit(p, lobbyPacket(p));
+      }
+      if (match || room) return error(p, 'Você já está em uma sala. Saia dela antes.');
       if (conflict(p) || p.football || p.ctf) return error(p, 'Saia do outro minigame antes de entrar no basquete.');
       if (!eligible(p)) return error(p, whyNot(p));
-      const previous = queue.get(p.id);
-      if (previous && previous.team === m.team) return emit(p, queuePacket(p.id));
-      const slot = freeSlot(queue.entries(), m.team, p.id);
+      if (m.op === 'create') {
+        if (!Number.isInteger(m.size) || !SIZES.includes(m.size)) return error(p, 'Escolha o modo: 1v1, 2v2, 3v3, 4v4 ou 5v5.');
+        const seconds = Number(m.duration);
+        if (!DURATIONS.includes(seconds)) return error(p, 'Escolha uma duração válida para a partida.');
+        if (rooms.size >= MAX_ROOMS) return error(p, 'Há salas demais agora. Entre em uma existente.');
+        const password = typeof m.password === 'string' ? m.password.slice(0, 16) : '';
+        const salt = password ? crypto.randomBytes(8).toString('hex') : '';
+        const created = { id: nextRoom++, name: cleanName(m.name, 'Sala de ' + String(p.nm || 'Jogador').slice(0, 14)), host: p.id,
+          size: m.size, duration: seconds, bots: !!m.bots, salt, hash: salt ? sha(salt, password) : null, members: new Map(), match: null };
+        rooms.set(created.id, created);
+        created.members.set(p.id, { team: m.team === 1 ? 1 : 0, slot: 0, order: ++orderSeq });
+        roomOf.set(p.id, created);
+        watchOf.delete(p.id);
+        dirty = true;
+        return emit(p, lobbyPacket(p));
+      }
+      const target = rooms.get(Number(m.room));
+      if (!target) return error(p, 'Essa sala não existe mais.');
+      if (target.match) return error(p, 'A partida já começou. Você pode assistir.');
+      if (!Number.isInteger(m.team) || m.team < 0 || m.team > 1) return error(p, 'Escolha o time antes de entrar na sala.');
+      const wrong = passwordError(p, target, m.password);
+      if (wrong) return error(p, wrong);
+      const slot = freeSlot(target, m.team, p.id);
       if (slot < 0) return error(p, 'Esse time está completo. Escolha o outro.');
-      queue.set(p.id, { team: m.team, slot, order: previous ? previous.order : ++queueSeq });
-      queueState();
-      return;
+      target.members.set(p.id, { team: m.team, slot, order: ++orderSeq });
+      roomOf.set(p.id, target);
+      watchOf.delete(p.id);
+      dirty = true;
+      return emit(p, lobbyPacket(p));
     }
-    if (m.op === 'practice') {
-      if (m.version !== 1) return error(p, 'Atualize o jogo para treinar basquete.');
-      if (match) return emit(p, state(match));
-      if (!Number.isInteger(m.team) || m.team < 0 || m.team > 1) return error(p, 'Escolha o time antes de treinar.');
-      if (conflict(p) || p.football || p.ctf) return error(p, 'Saia do outro minigame antes de entrar no basquete.');
-      if (!eligible(p)) return error(p, whyNot(p));
-      if (matches.size) return error(p, 'A quadra está ocupada por outra partida. Entre na fila e assista enquanto espera.');
-      if ([...queue.keys()].some(id => id !== p.id)) return error(p, 'Há jogadores na fila para a próxima partida. O treino fica para depois.');
-      return practice(p, m.team);
+    if (room && !match) {
+      if (m.op === 'team') {
+        if (room.match || !Number.isInteger(m.team) || m.team < 0 || m.team > 1) return;
+        const entry = room.members.get(p.id);
+        if (entry.team === m.team) return emit(p, lobbyPacket(p));
+        const slot = freeSlot(room, m.team, p.id);
+        if (slot < 0) return error(p, 'Esse time está completo.');
+        entry.team = m.team;
+        entry.slot = slot;
+        dirty = true;
+        return emit(p, lobbyPacket(p));
+      }
+      if (m.op === 'config') {
+        if (room.host !== p.id || room.match) return;
+        if (DURATIONS.includes(Number(m.duration))) room.duration = Number(m.duration);
+        if (typeof m.bots === 'boolean') room.bots = m.bots;
+        dirty = true;
+        return emit(p, lobbyPacket(p));
+      }
+      if (m.op === 'start') {
+        if (room.host !== p.id) return error(p, 'Só o anfitrião inicia a partida.');
+        for (const id of [...room.members.keys()]) if (!eligible(players.get(id))) leave(id, 'ineligible');
+        if (!rooms.has(room.id)) return;
+        const why = startError(room);
+        if (why) return error(p, why);
+        return start(room);
+      }
     }
     if (!match) return;
     if ((m.match !== undefined && m.match !== match.id) || (m.round !== undefined && m.round !== match.round)) return;
@@ -739,42 +865,26 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
 
   function tick() {
     const time = now();
-    let changed = false;
-    for (const id of queue.keys()) if (!eligible(players.get(id))) {
-      queue.delete(id);
-      emit(players.get(id), queuePacket(id));
-      changed = true;
+    // Quem saiu do ginásio ou desconectou deixa a sala e a plateia.
+    for (const id of [...roomOf.keys()]) {
+      if (members.has(id)) continue;
+      const p = players.get(id);
+      if (!live(p) || !p.ok || p.hid || !canEnter(p)) leave(id, 'disconnect');
     }
-    if (changed) queueState();
-    // O treino com bots cede a quadra assim que há dois times esperando na fila.
-    if (new Set([...queue.values()].map(choice => choice.team)).size === 2) {
-      for (const match of [...matches.values()]) {
-        if (!match.practice) continue;
-        for (const entry of [...match.entries.values()]) returnPlayer(match, entry, 'queue');
-        dropMatch(match);
-      }
+    for (const id of [...watchOf.keys()]) {
+      if (!watching(players.get(id))) { watchOf.delete(id); dirty = true; }
     }
-    // Uma partida por vez: a contagem só corre com a quadra livre e a fila cheia fura o intervalo apenas se ele já passou.
-    if (!matches.size) {
-      if (queueUntil && ((queue.size === TEAM_SIZE * 2 && time >= breakUntil) || time >= queueUntil)) start([...queue.keys()]);
-    } else if (queueUntil) queueUntil = 0;
-    // Fila e plateia acompanham contagem, posições e espectadores (a cada 500 ms, só quando há o que mostrar).
-    if (time - lobbySent >= 500 && (queue.size || queueUntil || breakUntil > time)) {
-      lobbySent = time;
-      for (const p of players.values()) if (queue.has(p.id) || watching(p)) emit(p, queuePacket(p.id));
-    }
-    for (const match of [...matches.values()]) {
+    for (const room of [...rooms.values()]) {
+      const match = room.match;
+      if (!match) continue;
       for (const entry of [...match.entries.values()]) {
         if (entry.bot) continue;
         const p = players.get(entry.id);
         if (!live(p) || p.hid) leave(entry.id, 'disconnect');
       }
-      if (!matches.has(match.id)) continue;
+      if (room.match !== match) continue;   // a sala pode ter fechado
       if (match.phase === 'finished') {
-        if (time >= match.until) {
-          for (const entry of [...match.entries.values()]) returnPlayer(match, entry, match.reason);
-          dropMatch(match);
-        }
+        if (time >= match.until) endMatch(match, match.reason);
         continue;
       }
       if (match.ends && time >= match.ends && !match.shot) {
@@ -783,7 +893,7 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
       }
       if ((match.phase === 'tipoff' || match.phase === 'score') && time >= match.until) {
         match.phase = 'playing';
-        if (!match.ends) match.ends = time + DURATION;
+        if (!match.ends) match.ends = time + match.duration;
         match.stepped = time;
         snapshot(match);
       }
@@ -797,27 +907,33 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
       } else {
         match.stepped = time;
       }
-      if (matches.has(match.id) && time - match.sent >= 50) snapshot(match);
+      if (room.match === match && time - match.sent >= 50) snapshot(match);
     }
+    // Lista de salas: logo depois de uma mudança e a cada segundo enquanto houver salas (espectadores, status).
+    if ((dirty && time - lobbySent >= 200) || (rooms.size && time - lobbySent >= 1000)) lobbyState();
   }
 
   return {
     handle, tick,
-    has: p => !!p && (queue.has(p.id) || members.has(p.id)),
+    has: p => !!p && roomOf.has(p.id),
     matchOf: p => (p ? members.get(p.id) : undefined),
-    // Plateia: p assiste à partida em destaque? a e b se enxergam (plateia <-> jogadores)? E os bots da partida
+    roomOf: p => (p ? roomOf.get(p.id) : undefined),
+    // Plateia: p assiste a alguma sala? a e b se enxergam (plateia <-> jogadores da mesma sala)? E os bots da partida
     // (que não existem em players) para entrar no 'st' de quem joga ou assiste.
     watches: p => !!p && watching(p),
     sees,
     botView(p) {
-      const match = p ? (members.get(p.id) || (watching(p) ? featured() : null)) : null;
+      if (!p) return [];
+      const match = members.get(p.id) || (watching(p) ? rooms.get(watchOf.get(p.id))?.match : null);
       return match ? remoteView(roster(match)).filter(entry => entry.id < 0) : [];
     },
-    disconnect(id) { leave(id, 'disconnect'); rates.delete(id); }
+    disconnect(id) { leave(id, 'disconnect'); watchOf.delete(id); guesses.delete(id); rates.delete(id); }
   };
 };
 
 module.exports.COURT = COURT;
-module.exports.TEAM_SIZE = TEAM_SIZE;
+module.exports.SIZES = SIZES;
+module.exports.DURATIONS = DURATIONS;
+module.exports.MAX_ROOMS = MAX_ROOMS;
 module.exports.TARGET = TARGET;
 module.exports.ARC = ARC;

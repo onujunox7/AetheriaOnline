@@ -103,13 +103,18 @@ test('roteamento de producao: dois clientes reais entram, jogam e saem; fora da 
   const red = await f.connect();
   const outsider = await f.connect(false);
 
-  outsider.send({ t: 'basketball', op: 'join', version: 1, team: 0 });
+  outsider.send({ t: 'basketball', op: 'create', version: 2, name: 'Fora', size: 1, duration: 120, team: 0 });
   await waitFor(() => outsider.last('error'), 2000);
-  assert.equal(f.basketball.has(f.players.get(outsider.id)), false, 'jogador fora da quadra entrou na fila');
+  assert.equal(f.basketball.has(f.players.get(outsider.id)), false, 'jogador fora da quadra criou sala');
 
-  blue.send({ t: 'basketball', op: 'join', version: 1, team: 0 });
-  red.send({ t: 'basketball', op: 'join', version: 1, team: 1 });
-  await waitFor(() => blue.last('queue') && red.last('queue'), 2000);
+  // Sala privada 1v1: o anfitrião cria, o adversário entra com a senha e o anfitrião inicia.
+  blue.send({ t: 'basketball', op: 'create', version: 2, name: 'Integracao', size: 1, duration: 120, team: 0, password: 'abc' });
+  const roomId = (await waitFor(() => blue.last('lobby')?.room, 2000)).id;
+  red.send({ t: 'basketball', op: 'join', version: 2, room: roomId, team: 1, password: 'errada' });
+  await waitFor(() => red.last('error'), 2000);
+  red.send({ t: 'basketball', op: 'join', version: 2, room: roomId, team: 1, password: 'abc' });
+  await waitFor(() => red.last('lobby')?.room, 2000);
+  blue.send({ t: 'basketball', op: 'start' });
   await waitFor(() => blue.last('state')?.phase === 'playing' && red.last('state')?.phase === 'playing');
   assert.equal(red.last('state').match, blue.last('state').match);
   assert.equal(outsider.last('state'), undefined, 'quem esta fora recebeu o estado da partida privada');

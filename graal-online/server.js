@@ -1046,8 +1046,7 @@ const others = (id, msg) => wss.clients.forEach(c => { if (c.pid !== id) sendTo(
 /* v16: igual a others(), mas só para quem está no mesmo espaço (mundo aberto ou dentro de casa): bombas/flechas/fogo de dentro de casa não aparecem no mundo e vice-versa */
 // World/interior spar shares the map; the legacy private arena remains isolated.
 const sparSpace = p => p.spar && !p.sparPublic ? String(p.spar) : '';
-const sameVisibleSpace = (p, q) => !!q && ((sparSpace(p) === sparSpace(q) && String(p.football || '') === String(q.football || '') && String(p.ctf || '') === String(q.ctf || '') && !!p.in === !!q.in)
-  || basketball.sees(p, q)); // plateia do ginásio e jogadores da partida de basquete em destaque se enxergam
+const sameVisibleSpace = (p, q) => !!q && ((sparSpace(p) === sparSpace(q) && String(p.football || '') === String(q.football || '') && String(p.ctf || '') === String(q.ctf || '') && !!p.in === !!q.in) || basketball.sees(p, q)); // plateia do ginásio e jogadores da partida de basquete em destaque se enxergam (uma linha só: os testes de integração extraem esta linha do server.js)
 const othersSame = (p, msg) => wss.clients.forEach(c => { if (c.pid !== p.id && sameVisibleSpace(p, P.get(c.pid))) sendTo(c, msg) });
 const SPAR_QUEUE = [];
 const SPAR_MATCHES = new Map();
@@ -1367,15 +1366,15 @@ wss.on('connection', (ws, req) => {
     if (m.t === 'pm') { friends.pm(p, m); return }
     if (m.t === 'ctf') { if (d.length <= 512) ctf.handle(p,m); return }
     if (m.t === 'football') {
-      if(m.op==='join'&&ctf.has(p)){sendTo(ws,{t:'football',op:'error',message:'Saia do roube-bandeira antes de entrar no futebol.'});return;}
-      if(m.op==='join'&&basketball.has(p)){sendTo(ws,{t:'football',op:'error',message:'Saia do basquete antes de entrar no futebol.'});return;}
-      if (m.op === 'join' && SPAR_QUEUE.includes(p.id)) {
+      if(['join','create','watch'].includes(m.op)&&ctf.has(p)){sendTo(ws,{t:'football',op:'error',message:'Saia do roube-bandeira antes de entrar no futebol.'});return;}
+      if(['join','create','watch'].includes(m.op)&&basketball.has(p)){sendTo(ws,{t:'football',op:'error',message:'Saia do basquete antes de entrar no futebol.'});return;}
+      if (['join','create','watch'].includes(m.op) && SPAR_QUEUE.includes(p.id)) {
         sendTo(ws, { t: 'football', op: 'error', message: 'Saia da fila do Spar antes de entrar no futebol.' }); return;
       }
       football.handle(p, m); return;
     }
     if (m.t === 'basketball') {
-      if (m.op === 'join' && SPAR_QUEUE.includes(p.id)) {
+      if ((m.op === 'create' || m.op === 'join') && SPAR_QUEUE.includes(p.id)) {
         sendTo(ws, { t: 'basketball', op: 'error', message: 'Saia da fila do Spar antes de entrar no basquete.' }); return;
       }
       if (d.length <= 512) basketball.handle(p, m); return;
