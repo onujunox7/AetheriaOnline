@@ -1046,7 +1046,8 @@ const others = (id, msg) => wss.clients.forEach(c => { if (c.pid !== id) sendTo(
 /* v16: igual a others(), mas só para quem está no mesmo espaço (mundo aberto ou dentro de casa): bombas/flechas/fogo de dentro de casa não aparecem no mundo e vice-versa */
 // World/interior spar shares the map; the legacy private arena remains isolated.
 const sparSpace = p => p.spar && !p.sparPublic ? String(p.spar) : '';
-const sameVisibleSpace = (p, q) => !!q && sparSpace(p) === sparSpace(q) && String(p.football || '') === String(q.football || '') && String(p.ctf || '') === String(q.ctf || '') && !!p.in === !!q.in;
+const sameVisibleSpace = (p, q) => !!q && ((sparSpace(p) === sparSpace(q) && String(p.football || '') === String(q.football || '') && String(p.ctf || '') === String(q.ctf || '') && !!p.in === !!q.in)
+  || basketball.sees(p, q)); // plateia do ginásio e jogadores da partida de basquete em destaque se enxergam
 const othersSame = (p, msg) => wss.clients.forEach(c => { if (c.pid !== p.id && sameVisibleSpace(p, P.get(c.pid))) sendTo(c, msg) });
 const SPAR_QUEUE = [];
 const SPAR_MATCHES = new Map();
@@ -1660,6 +1661,7 @@ setInterval(() => {
     const self = P.get(c.pid);
     if (!self || !self.ok) continue;
     const a = [...P.values()].filter(p => p.ok && !p.hid && sameVisibleSpace(p, self)).map(pstate);
+    a.push(...basketball.botView(self)); // bots do treino de basquete (não existem em P): quem joga ou assiste os vê no 'st'
     sendTo(c, { t: 'st', p: a });
   }
 }, 500); // sincronização completa (limpeza de quem saiu); o movimento vai por 'pu', na hora
