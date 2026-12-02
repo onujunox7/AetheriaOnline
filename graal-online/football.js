@@ -16,7 +16,7 @@ const AREA_DEPTH = 56;
 const BODY = 6;            // raio do corpo do jogador
 const CONTROL_DISTANCE = BODY + RADIUS + 1;
 const CONTROL_PROTECT_MS = 200; // prevent multiple steals during the same contact // bola protegida permanece aos pés
-const SLIDE_MS=300, SLIDE_CD=1200;
+const SLIDE_MS=600, SLIDE_CD=1200;
 const HUMAN_BOT_TACKLE_BODY = BODY*2+5; // small assisted reach, only against bots
 const HUMAN_BOT_TACKLE_BALL = BODY+RADIUS+6;
 const POST = 2;            // raio da trave
@@ -815,8 +815,8 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       const input = entry.sequenced ? entry.inputs.shift() : null;
       const fresh = !entry.sequenced && now() - entry.inputAt <= 250;
       const ai=entry.bot?botInput(match,entry):null;
-      const dx = ai?ai.dx:input ? input.dx : (fresh ? entry.dx : 0);
-      const dy = ai?ai.dy:input ? input.dy : (fresh ? entry.dy : 0);
+      let dx = ai?ai.dx:input ? input.dx : (fresh ? entry.dx : 0);
+      let dy = ai?ai.dy:input ? input.dy : (fresh ? entry.dy : 0);
       if (input) entry.ack = input.seq;
       if(entry.pendingSlide && entry.ack>=entry.pendingSlide.after){
         const req=entry.pendingSlide;entry.pendingSlide=null;
@@ -824,6 +824,8 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
           entry.slideUntil=now()+SLIDE_MS;entry.slideReady=now()+SLIDE_CD;entry.slideDx=req.dx;entry.slideDy=req.dy;
         }
       }
+      // Keep the slide moving even when the movement stick is released.
+      if(now()<(entry.slideUntil||0)&&match.holder!==entry.id&&match.control?.id!==entry.id){dx=entry.slideDx;dy=entry.slideDy;}
       const x0 = entry.x;
       const y0 = entry.y;
       const limits = match.holder === entry.id ? keeperArea(entry.team) : FIELD;

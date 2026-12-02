@@ -1064,8 +1064,20 @@ test('slide window, cooldown and invalid requests',()=>{
  f.request(1,'slide',{...action,dx:99});f.advance(50);assert.equal(get().slide,0);
  f.request(1,'slide',{...action,round:st.round+1});f.advance(50);assert.equal(get().slide,0);
  f.request(1,'slide',action);f.advance(50);assert.ok(get().slide>0);assert.equal(get().slideCd,1200);
- for(let i=0;i<7;i++)f.advance(50);assert.equal(get().slide,0);
+ for(let i=0;i<13;i++)f.advance(50);assert.equal(get().slide,0);
  f.request(1,'slide',action);f.advance(50);assert.equal(get().slide,0);
  for(let i=0;i<24;i++)f.advance(50);
  f.request(1,'slide',action);f.advance(50);assert.ok(get().slide>0);
+});
+
+test('long slide travels 75 units at normal speed without held input',()=>{
+ const f=fixture();f.start();const st=f.latest(), p=f.players.get(1), x=p.x;
+ f.request(1,'slide',{match:st.match,round:st.round,after:0,dx:-1,dy:0});
+ f.advance(50);
+ assert.equal(f.latest().players.find(e=>e.id===1).slide,600);
+ for(let i=0;i<11;i++) f.advance(50);
+ assert.ok(Math.abs(p.x-(x-75))<0.01);
+ const end=p.x;
+ f.advance(50); f.advance(50);
+ assert.equal(p.x,end);
 });
