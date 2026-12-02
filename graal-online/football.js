@@ -80,14 +80,14 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     return [...match.entries.values()].filter(entry => entry.bot||players.has(entry.id)).map(entry => {
       const p = players.get(entry.id);
       const appearance=entry.bot ? {b:19,h:36,s:0.6,al:1,fl:0,hp:100,hm:100} : viewPlayer(p);
-      return { ...appearance, ...(entry.bot?{id:entry.id,nm:entry.nm,an:entry.an,bot:1,mt:0,cy:0,in:0,il:null}:{}), x: entry.x, y: entry.y, team: entry.team, position: entry.position, slot: entry.slot, ack: entry.ack, keeper: entry.position === 'keeper' };
+      return { ...appearance, ...(entry.bot?{id:entry.id,nm:entry.nm,an:entry.an,bot:1,mt:0,cy:0,in:0,il:null}:{}), x: entry.x, y: entry.y, team: entry.team, position: entry.position, slot: entry.slot, ack: entry.ack, kickAck:entry.kickAck||0,kickOk:!!entry.kickOk, keeper: entry.position === 'keeper' };
     });
   }
 
   function state(match) {
     const time = now();
     return {
-      op: 'state', match: match.id, movement: 3, selection: 1, formation: 1, round: match.round,
+      op: 'state', match: match.id, movement: 3, physics:2, selection: 1, formation: 1, round: match.round,
       phase: match.phase, field: FIELD, score: [...match.score], holder: match.holder, hold: match.hold,
       owner: match.control ? match.control.id : 0,
       remaining: match.ends ? Math.max(0, match.ends - time) : match.duration,
@@ -129,11 +129,18 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     return true;
   }
 
+  function releasedFrom(match,body,x,y){
+    if(match.release?.id!==body.id||now()>=match.release.until)return false;
+    const dx=match.ball.x-x,dy=match.ball.y-y;
+    if(Math.hypot(dx,dy)>BODY+RADIUS+4){match.release=null;return false;}
+    return dx*(match.ball.vx-body.vx)+dy*(match.ball.vy-body.vy)>=0;
+  }
   function catchBall(match, motion, t) {
     for (const body of motion) {
       if (!body.keeper) continue;
       const x = body.x0 + (body.x1 - body.x0) * t;
       const y = body.y0 + (body.y1 - body.y0) * t;
+      if(releasedFrom(match,body,x,y))continue;
       if (!insideArea(body.team, x, y) || !insideArea(body.team, match.ball.x, match.ball.y) ||
           Math.hypot(match.ball.x - x, match.ball.y - y) > BODY + RADIUS) continue;
       // O contato pode ocorrer antes do fim do passo de movimento.
@@ -146,7 +153,11 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       match.holder = body.id;
       match.hold++;
       match.control = null;
-      for (const entry of match.entries.values()) entry.pendingKick = null;
+      for (const entry of match.entries.values()) {
+        const seq=entry.pendingKick?.kickSeq;
+        if(Number.isSafeInteger(seq)&&seq>entry.kickAck){entry.kickAck=seq;entry.kickOk=false;}
+        entry.pendingKick=null;
+      }
       updateHeldBall(match);
       return true;
     }
@@ -155,6 +166,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
 
   function reset(match) {
     match.control = null;
+    match.release = null;
     match.contacts = new Set();
     match.holder = 0;
     match.hold = 0;
@@ -176,6 +188,10 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       entry.ack = 0;
       entry.sequenced = false;
       entry.pendingKick = null;
+      entry.botKick = null;
+      entry.kickAck = 0;
+      entry.kickOk = false;
+      entry.kickAt = -Infinity;
       const p = players.get(entry.id);
       entry.an = entry.team === 0 ? 'Idle_Right' : 'Idle_Left';
       if(p){p.x = entry.x;p.y = entry.y;p.an = entry.an;}
@@ -267,19 +283,21 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
 
   function kick(p, match, m) {
     const entry = match.entries.get(p.id);
+    if(!entry)return false;
     const throwing = match.holder === p.id;
+    const controlled=match.control?.id===p.id;
     // Bola conduzida só sai por chute do dono ou por uma trombada registrada no passo físico.
-    if (match.control && match.control.id !== p.id) return;
-    if (m.hold !== undefined && !throwing) return;
-    if (match.holder && (!throwing || m.hold !== match.hold || m.match !== match.id || m.round !== match.round)) return;
+    if (match.control && match.control.id !== p.id) return false;
+    if (m.hold !== undefined && !throwing) return false;
+    if (match.holder && (!throwing || m.hold !== match.hold || m.match !== match.id || m.round !== match.round)) return false;
     if (match.phase !== 'playing' || (!throwing && now() - entry.kickAt < 350) ||
-      !Number.isFinite(m.dx) || !Number.isFinite(m.dy)) return;
+      !Number.isFinite(m.dx) || !Number.isFinite(m.dy)) return false;
     const length = Math.hypot(m.dx, m.dy);
     const distance = Math.hypot(entry.x - match.ball.x, entry.y - match.ball.y);
-    if (length < 0.01 || length > 1.21 || distance > REACH) return;
+    if (length < 0.01 || length > 1.21 || distance > REACH) return false;
     entry.kickAt = now();
     match.control = null;
-    if (throwing) {
+    if (throwing || controlled || distance < BODY+RADIUS+1) {
       match.holder = 0;
       match.ball.x = entry.x + m.dx / length * (BODY + RADIUS + 1);
       match.ball.y = entry.y + m.dy / length * (BODY + RADIUS + 1);
@@ -290,7 +308,16 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     const power = throwing ? KICK_MAX : KICK_MAX - far * (KICK_MAX - KICK_MIN);
     match.ball.vx = m.dx / length * power;
     match.ball.vy = m.dy / length * power;
-    snapshot(match);
+    match.release={id:p.id,until:now()+200};
+    return true;
+  }
+
+  function resolveKick(p,match,m){
+    const entry=match.entries.get(p.id);
+    if(!entry)return;
+    const ok=kick(p,match,m);
+    if(Number.isSafeInteger(m.kickSeq)&&m.kickSeq>entry.kickAck){entry.kickAck=m.kickSeq;entry.kickOk=ok;}
+    if(ok||m.kickSeq!==undefined)snapshot(match);
   }
 
   function handle(p, m) {
@@ -344,13 +371,16 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     }
     if (m.op === 'keeper') return error(p, 'Escolha a posição no menu do futebol.');
     if (m.op === 'kick') {
-      if (match.holder && match.holder !== p.id) return;
-      if (m.after === undefined) return kick(p, match, m);
       const entry = match.entries.get(p.id);
+      if(m.kickSeq!==undefined&&(!Number.isSafeInteger(m.kickSeq)||m.kickSeq<=entry.kickAck||m.kickSeq>1e9||entry.pendingKick))return;
+      if (m.after === undefined) return resolveKick(p, match, m);
       if (match.phase !== 'playing' || !Number.isSafeInteger(m.after) || m.after < entry.ack ||
         m.after > entry.received || !Number.isFinite(m.dx) || !Number.isFinite(m.dy) ||
-        Math.hypot(m.dx, m.dy) < 0.01 || Math.hypot(m.dx, m.dy) > 1.21) return;
-      entry.pendingKick = { after: m.after, dx: m.dx, dy: m.dy, hold: m.hold, match: m.match, round: m.round };
+        Math.hypot(m.dx, m.dy) < 0.01 || Math.hypot(m.dx, m.dy) > 1.21) {
+        if(m.kickSeq!==undefined){entry.kickAck=m.kickSeq;entry.kickOk=false;snapshot(match);}
+        return;
+      }
+      entry.pendingKick = { after: m.after, dx: m.dx, dy: m.dy, hold: m.hold, match: m.match, round: m.round, kickSeq:m.kickSeq };
       return;
     }
     if (m.op === 'move' && Number.isFinite(m.dx) && Number.isFinite(m.dy) && Math.hypot(m.dx, m.dy) <= 1.21) {
@@ -491,18 +521,24 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
         const a = points[i];
         const b = points[j];
         const distance = Math.hypot(a.x - b.x, a.y - b.y);
-        if (distance > BODY * 2) continue;
+        if (distance > BODY * 2 + 0.15) continue;
         const key = [a.body.id, b.body.id].sort((x, y) => x - y).join(':');
-        touching.add(key);
-        if (!match.control || previous.has(key)) continue;
+        if(previous.has(key)){touching.add(key);continue;}
+        if (!match.control) continue;
         let challenger = null;
         if (a.body.id === match.control.id) challenger = b;
         if (b.body.id === match.control.id) challenger = a;
-        if (challenger && (!candidate || distance < candidate.distance)) candidate = { ...challenger, distance };
+        if(challenger){
+          const carrier=challenger===a?b:a;
+          if(challenger.body.team===carrier.body.team)continue;
+          if(Math.hypot(match.ball.x-challenger.x,match.ball.y-challenger.y)>BODY+RADIUS+2)continue;
+          if(!candidate||distance<candidate.distance)candidate={...challenger,distance,key};
+        }
       }
     }
     match.contacts = touching;
     if (!candidate) return;
+    touching.add(candidate.key);
     const body = candidate.body;
     let dx = body.facing ? body.facing.x : body.vx;
     let dy = body.facing ? body.facing.y : body.vy;
@@ -523,6 +559,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     let candidate = null;
     for (const body of motion) {
       const point = bodyPoint(body, t);
+      if(releasedFrom(match,body,point.x,point.y))continue;
       const distance = Math.hypot(ball.x - point.x, ball.y - point.y);
       if (distance > BODY + RADIUS || (candidate && distance >= candidate.distance)) continue;
       candidate = { body, ...point, distance };
@@ -565,6 +602,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       if (acquireControl(match, motion, t)) continue;
       for (const body of motion) {
         const point = bodyPoint(body, t);
+        if(releasedFrom(match,body,point.x,point.y))continue;
         collide(ball, point.x, point.y, body.vx, body.vy, BODY, BOUNCE_BODY);
       }
       collidePosts(ball);
@@ -601,7 +639,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     const owner=match.entries.get(match.holder||match.control?.id);
     const dist=Math.hypot(ball.x-entry.x,ball.y-entry.y);
     if(match.holder===entry.id){
-      if(now()-entry.kickAt>650)kick({id:entry.id},match,{dx:direction,dy:0,hold:match.hold,match:match.id,round:match.round});
+      if(now()-entry.kickAt>650)entry.botKick={dx:direction,dy:0,hold:match.hold,match:match.id,round:match.round};
       return {dx:0,dy:0};
     }
     let tx=ball.x,ty=ball.y;
@@ -623,12 +661,22 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     }
     if(!match.holder&&(!owner||owner.id===entry.id)&&dist<=REACH&&(Math.abs(goalX-entry.x)<180||entry.position==='keeper')){
       const dx=goalX-entry.x,dy=mid-entry.y,len=Math.hypot(dx,dy)||1;
-      kick({id:entry.id},match,{dx:dx/len,dy:dy/len});
+      entry.botKick={dx:dx/len,dy:dy/len};
     }
     // Aproxima o portador pelo corpo, não apenas pela bola à frente dele.
     if(owner&&owner.team!==entry.team&&!match.holder&&entry.position!=='keeper'){
       const nearest=[...match.entries.values()].filter(e=>e.bot&&e.team===entry.team&&e.position!=='keeper').sort((a,b)=>Math.hypot(a.x-owner.x,a.y-owner.y)-Math.hypot(b.x-owner.x,b.y-owner.y))[0];
-      if(nearest?.id===entry.id){tx=owner.x;ty=owner.y;}
+      if(nearest?.id===entry.id){
+        // Chega ao lado da bola, contornando o corpo do portador em vez de ficar preso atrás.
+        const ox=ball.x-owner.x,oy=ball.y-owner.y;
+        const gap=Math.hypot(ox,oy)||1;
+        const sx=entry.x-owner.x,sy=entry.y-owner.y;
+        if(sx*ox+sy*oy<0&&Math.hypot(sx,sy)<38){
+          const sign=sx*(-oy)+sy*ox>=0?1:-1;
+          tx=owner.x+ox/gap*17-oy/gap*sign*22;
+          ty=owner.y+oy/gap*17+ox/gap*sign*22;
+        }else{tx=ball.x;ty=ball.y;}
+      }
     }
     let dx=tx-entry.x,dy=ty-entry.y,len=Math.hypot(dx,dy);
     if(len<3)return {dx:0,dy:0};
@@ -643,6 +691,22 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     }
     const scale=Math.min(0.88,len/(SPEED*STEP/1000))/Math.max(0.001,len);
     return {dx:dx*scale,dy:dy*scale};
+  }
+  // Resolve movement against solid player circles on each axis, preserving sliding.
+  function clipPlayerAxis(match,entry,target,axis){
+    const start=entry[axis], otherAxis=axis==='x'?'y':'x', d=target-start;
+    if(!d)return target;
+    for(const other of match.entries.values()){
+      if(other.id===entry.id)continue;
+      const lateral=Math.abs(entry[otherAxis]-other[otherAxis]);
+      if(lateral>=BODY*2)continue;
+      const reach=Math.sqrt(BODY*BODY*4-lateral*lateral), rel=other[axis]-start;
+      if(d*rel<=0)continue; // separating or moving away
+      if(Math.abs(rel)<reach){target=start;continue;}
+      if(d>0)target=Math.min(target,other[axis]-reach);
+      else target=Math.max(target,other[axis]+reach);
+    }
+    return target;
   }
   function step(match) {
     const motion = [];
@@ -660,8 +724,10 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       const speed = match.holder === entry.id || (match.control && match.control.id === entry.id) ? CONTROL_SPEED : SPEED;
       const targetX=Math.max(limits.x + 8, Math.min(limits.x + limits.w - 8, entry.x + dx * speed * STEP / 1000));
       const targetY=Math.max(limits.y + 8, Math.min(limits.y + limits.h - 8, entry.y + dy * speed * STEP / 1000));
-      if(entry.bot||!blocksMove(p,{x:entry.x,y:entry.y},{x:targetX,y:entry.y}))entry.x=targetX;
-      if(entry.bot||!blocksMove(p,{x:entry.x,y:entry.y},{x:entry.x,y:targetY}))entry.y=targetY;
+      const solidX=clipPlayerAxis(match,entry,targetX,"x");
+      if(entry.bot||!blocksMove(p,{x:entry.x,y:entry.y},{x:solidX,y:entry.y}))entry.x=solidX;
+      const solidY=clipPlayerAxis(match,entry,targetY,"y");
+      if(entry.bot||!blocksMove(p,{x:entry.x,y:entry.y},{x:entry.x,y:solidY}))entry.y=solidY;
       if(p){p.x = entry.x;p.y = entry.y;p.uT = now();}
       if (dx || dy) {
         entry.facing = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'Right' : 'Left') : (dy > 0 ? 'Down' : 'Up');
@@ -672,14 +738,16 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       motion.push({ id: entry.id, keeper: entry.position === 'keeper', team: entry.team, x0, y0, x1: entry.x, y1: entry.y, facing: input ? input.facing : null,
         vx: (entry.x - x0) * 1000 / STEP, vy: (entry.y - y0) * 1000 / STEP });
     }
+    stepBall(match, motion);
+    if(match.phase!=="playing")return;
     for (const entry of match.entries.values()) {
+      if(entry.botKick){const request=entry.botKick;entry.botKick=null;kick({id:entry.id},match,request);}
       if (entry.pendingKick && entry.ack >= entry.pendingKick.after) {
         const request = entry.pendingKick;
         entry.pendingKick = null;
-        kick(players.get(entry.id), match, request);
+        resolveKick(players.get(entry.id), match, request);
       }
     }
-    stepBall(match, motion);
   }
 
   function tick() {

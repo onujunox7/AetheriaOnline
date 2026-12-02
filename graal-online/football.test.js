@@ -559,7 +559,10 @@ test('trombada transfere a posse uma única vez e chute de terceiro não a rouba
   assert.equal(f.latest().owner,2, 'contato contínuo não devolve a bola ao dono anterior');
   const before=f.players.get(2).x;
   f.move(2,-1,0,4);
-  assert.ok(Math.abs(f.players.get(2).x-before+20)<0.001, 'novo dono também fica mais lento');
+  assert.ok(Math.abs(f.players.get(2).x-before)<0.001, 'corpo do adversário bloqueia o movimento');
+  const beforeY=f.players.get(2).y;
+  f.move(2,0,1,4);
+  assert.ok(Math.abs(f.players.get(2).y-beforeY-20)<0.001, 'novo dono corre mais lento no eixo livre');
   const p=f.players.get(2),b=f.latest().ball;
   assert.ok(Math.abs(Math.hypot(b.x-p.x,b.y-p.y)-12)<0.001);
 });
@@ -996,4 +999,37 @@ test('troca de camisa durante a partida respeita a vaga e preserva o time', () =
   assert.equal(f.players.get(1).x,before);
   f.request(1,'position',{match:state.match,round:state.round,position:'keeper',slot:1});
   assert.equal(f.latest().players.find(p=>p.id===1).position,'attacker');
+});
+
+test('solid bodies prevent players crossing and permit sliding',()=>{
+ const f=fixture();f.start();
+ f.move(1,1,0,30);
+ const a=f.players.get(1),b=f.players.get(2);
+ assert.ok(a.x<=b.x-12+0.001);
+ f.move(1,1,0,10);assert.ok(a.x<=b.x-12+0.001);
+ f.move(1,0,1,4);f.move(1,1,0,8);assert.ok(a.x>b.x);
+});
+test('steal requires opponent and actual contact with the ball, not the back of the carrier',()=>{
+ const f=fixture();f.start();f.move(2,0,1,20);f.move(1,1,0,20);
+ assert.equal(f.latest().owner,1);
+ // Approach behind the carrier, avoiding the ball on his right.
+ f.move(2,-1,0,40);f.move(2,0,-1,20);
+ for(let i=0;i<40;i++){f.request(2,'move',{dx:1,dy:0});f.advance(50);}
+ assert.equal(f.latest().owner,1);
+ const a=f.players.get(1),b=f.players.get(2);
+ assert.ok(Math.hypot(a.x-b.x,a.y-b.y)>=11.999);
+ assert.ok(Math.hypot(f.latest().ball.x-b.x,f.latest().ball.y-b.y)>13);
+});
+test('kick confirmation rejects distant shot, accepts real shot and does not immediately recapture',()=>{
+ const f=fixture();f.start();f.move(2,0,1,20);
+ let st=f.latest();
+ f.request(1,'kick',{kickSeq:1,match:st.match,round:st.round,dx:1,dy:0});
+ assert.equal(f.latest().players.find(p=>p.id===1).kickAck,1);
+ assert.equal(f.latest().players.find(p=>p.id===1).kickOk,false);
+ f.move(1,1,0,20);st=f.latest();assert.equal(st.owner,1);
+ f.request(1,'kick',{kickSeq:2,match:st.match,round:st.round,dx:-1,dy:0});
+ st=f.latest();assert.equal(st.owner,0);assert.equal(st.players.find(p=>p.id===1).kickAck,2);
+ assert.equal(st.players.find(p=>p.id===1).kickOk,true);
+ assert.ok(st.bv.x<-200);
+ f.advance(50);assert.equal(f.latest().owner,0);assert.ok(f.latest().bv.x<0);
 });
