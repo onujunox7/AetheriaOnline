@@ -31,7 +31,7 @@ module.exports = function makeRoomLobby({players,emit,eligible,now,launch,isRunn
   }
   function detail(r,id){
     const lineups=[[],[]]; for(const [pid,m] of r.members)lineups[m.team].push({id:pid,nm:name(pid),slot:lineups[m.team].length,host:r.host===pid,...(positions?{position:m.position,positionSlot:m.positionSlot}:{})});
-    return {...summary(r),lineups,team:r.members.get(id)?.team??-1,isHost:r.host===id,canStart:!r.match&&r.host===id&&counts(r).every(Boolean),...(positions?{positionSelection:true}:{})};
+    return {...summary(r),lineups,team:r.members.get(id)?.team??-1,isHost:r.host===id,invites:true,canStart:!r.match&&r.host===id&&counts(r).every(Boolean),...(positions?{positionSelection:true}:{})};
   }
   function sendLobby(p){
     if(!p)return;
@@ -50,9 +50,12 @@ module.exports = function makeRoomLobby({players,emit,eligible,now,launch,isRunn
   }
   function close(r){for(const id of r.members.keys()){membership.delete(id);onQueue(players.get(id),false);}
     for(const id of r.watchers){subscribers.set(id,now());watching.delete(id);}rooms.delete(r.id);}
+  const invites=require("./match-room-invites")({players,emit,now,roomOf:id=>rooms.get(membership.get(id)),canJoin:p=>eligible(p)&&!legacyBusy(p)&&!watching.has(p.id),roomLive:r=>rooms.get(r.id)===r,error:err});
   function handle(p,m){
     if(!p)return false;
     const op=m.op,id=p.id,r=rooms.get(membership.get(id));
+    if(op==='invite'&&m.version===2){invites.send(p,m);return true;}
+    if(op==='invite_reply'&&m.version===2){const accepted=invites.reply(p,m);if(accepted){const {room,team}=accepted;const choice=pick(room,team,id);if(choice){room.members.set(id,choice);membership.set(id,room.id);onQueue(p,true);publish();emit(p,{op:'invite_joined'});}}return true;}
     if(op==='get'&&m.version===2){subscribers.set(id,now());sendLobby(p);return true;}
     if(op==='leave'&&r){subscribers.set(id,now());remove(id);publish();return !r.match;}
     if(op==='unwatch'||(op==='leave'&&watching.has(id))){subscribers.set(id,now());unwatch(id);publish();return true;}
@@ -105,7 +108,7 @@ module.exports = function makeRoomLobby({players,emit,eligible,now,launch,isRunn
     publish();return true;
   }
   function tick(){
-    const t=now();let changed=false;
+    const t=now();let changed=false;invites.sweep();
     for(const r of rooms.values()){
       if(r.match&&!isRunning(r.match)){r.match=null;for(const id of r.members.keys())onQueue(players.get(id),true);changed=true;}
       else if(r.match)for(const id of [...r.members.keys()])if(!r.match.entries.has(id)){subscribers.set(id,t);remove(id);changed=true;}
@@ -124,6 +127,6 @@ module.exports = function makeRoomLobby({players,emit,eligible,now,launch,isRunn
       for(const id of r.watchers)emit(players.get(id),packet);
     }
   }
-  function disconnect(id){remove(id);unwatch(id);subscribers.delete(id);attempts.delete(id);publish();}
+  function disconnect(id){invites.disconnect(id);remove(id);unwatch(id);subscribers.delete(id);attempts.delete(id);publish();}
   return {handle,tick,snapshot,disconnect,has:p=>!!p&&(membership.has(p.id)||watching.has(p.id))};
 };

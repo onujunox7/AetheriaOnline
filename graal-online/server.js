@@ -1366,15 +1366,15 @@ wss.on('connection', (ws, req) => {
     if (m.t === 'pm') { friends.pm(p, m); return }
     if (m.t === 'ctf') { if (d.length <= 512) ctf.handle(p,m); return }
     if (m.t === 'football') {
-      if(['join','create','watch'].includes(m.op)&&ctf.has(p)){sendTo(ws,{t:'football',op:'error',message:'Saia do roube-bandeira antes de entrar no futebol.'});return;}
-      if(['join','create','watch'].includes(m.op)&&basketball.has(p)){sendTo(ws,{t:'football',op:'error',message:'Saia do basquete antes de entrar no futebol.'});return;}
-      if (['join','create','watch'].includes(m.op) && SPAR_QUEUE.includes(p.id)) {
+      if(['join','create','watch','invite_reply'].includes(m.op)&&ctf.has(p)){sendTo(ws,{t:'football',op:'error',message:'Saia do roube-bandeira antes de entrar no futebol.'});return;}
+      if(['join','create','watch','invite_reply'].includes(m.op)&&basketball.has(p)){sendTo(ws,{t:'football',op:'error',message:'Saia do basquete antes de entrar no futebol.'});return;}
+      if (['join','create','watch','invite_reply'].includes(m.op) && SPAR_QUEUE.includes(p.id)) {
         sendTo(ws, { t: 'football', op: 'error', message: 'Saia da fila do Spar antes de entrar no futebol.' }); return;
       }
       football.handle(p, m); return;
     }
     if (m.t === 'basketball') {
-      if ((m.op === 'create' || m.op === 'join') && SPAR_QUEUE.includes(p.id)) {
+      if ((['create','join','invite_reply'].includes(m.op)) && SPAR_QUEUE.includes(p.id)) {
         sendTo(ws, { t: 'basketball', op: 'error', message: 'Saia da fila do Spar antes de entrar no basquete.' }); return;
       }
       if (d.length <= 512) basketball.handle(p, m); return;

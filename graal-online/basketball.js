@@ -144,7 +144,7 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
       lineups[entry.team].push({ id, nm: String(players.get(id)?.nm || 'Jogador'), slot: entry.slot, host: id === room.host });
     }
     const mine = room.members.get(viewerId);
-    return { ...summary(room), lineups, team: mine ? mine.team : -1, isHost: viewerId === room.host, canStart: viewerId === room.host && startError(room) === '' };
+    return { ...summary(room), lineups, team: mine ? mine.team : -1, isHost: viewerId === room.host, invites: true, canStart: viewerId === room.host && startError(room) === '' };
   }
 
   function lobbyPacket(p) {
@@ -498,12 +498,15 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
     return text || fallback;
   };
 
+  const invites=require("./match-room-invites")({players,emit,now,roomOf:id=>roomOf.get(id),canJoin:p=>eligible(p)&&!members.has(p.id)&&!watchOf.has(p.id),roomLive:r=>rooms.get(r.id)===r,error});
   function handle(p, m) {
     if (!live(p)) return;
     const time = now();
     let rate = rates.get(p.id);
     if (!rate || time - rate.at >= 1000) { rate = { at: time, n: 0 }; rates.set(p.id, rate); }
     if (++rate.n > 50) return;
+    if(m.op==='invite'&&m.version===2)return invites.send(p,m);
+    if(m.op==='invite_reply'&&m.version===2){const accepted=invites.reply(p,m);if(accepted){const {room,team}=accepted;const slot=freeSlot(room,team,p.id);if(slot>=0){room.members.set(p.id,{team,slot,order:++orderSeq});roomOf.set(p.id,room);dirty=true;emit(p,lobbyPacket(p));emit(p,{op:'invite_joined'});}}return;}
     if (m.op === 'leave') return leave(p.id);
     const match = members.get(p.id);
     const room = roomOf.get(p.id);
@@ -865,6 +868,7 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
 
   function tick() {
     const time = now();
+    invites.sweep();
     // Quem saiu do ginásio ou desconectou deixa a sala e a plateia.
     for (const id of [...roomOf.keys()]) {
       if (members.has(id)) continue;
@@ -927,7 +931,7 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
       const match = members.get(p.id) || (watching(p) ? rooms.get(watchOf.get(p.id))?.match : null);
       return match ? remoteView(roster(match)).filter(entry => entry.id < 0) : [];
     },
-    disconnect(id) { leave(id, 'disconnect'); watchOf.delete(id); guesses.delete(id); rates.delete(id); }
+    disconnect(id) { invites.disconnect(id); leave(id, 'disconnect'); watchOf.delete(id); guesses.delete(id); rates.delete(id); }
   };
 };
 
