@@ -17,8 +17,11 @@ const BODY = 6;            // raio do corpo do jogador
 const CONTROL_DISTANCE = BODY + RADIUS + 1;
 const CONTROL_PROTECT_MS = 200; // prevent multiple steals during the same contact // bola protegida permanece aos pés
 const SLIDE_MS=600, SLIDE_CD=1200;
-const HUMAN_BOT_TACKLE_BODY = BODY*2+5; // small assisted reach, only against bots
-const HUMAN_BOT_TACKLE_BALL = BODY+RADIUS+6;
+const HUMAN_BOT_TACKLE_BODY = BODY*2+8;
+const HUMAN_BOT_TACKLE_BALL = BODY+RADIUS+9;
+const SLIDE_TACKLE_BODY = BODY*2+10;
+const SLIDE_TACKLE_BALL = BODY+RADIUS+10;
+const HUMAN_STEAL_PROTECT_MS = 350;
 const POST = 2;            // raio da trave
 const REACH = 22;          // alcance máximo do chute
 const KICK_MIN = 260;      // chute de longe
@@ -535,7 +538,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
         const a = points[i];
         const b = points[j];
         const distance = Math.hypot(a.x - b.x, a.y - b.y);
-        if (distance > HUMAN_BOT_TACKLE_BODY) continue;
+        if (distance > SLIDE_TACKLE_BODY) continue;
         const key = [a.body.id, b.body.id].sort((x, y) => x - y).join(':');
         const locked = previous.has(key);
         // Preserve the contact lock until players actually separate.
@@ -555,14 +558,14 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
           // collision stops their movement. Use requested input, not velocity.
           const intent=Math.hypot(challenger.body.intentX,challenger.body.intentY);
           const toward=ballDistance<0.01?1:(bx*challenger.body.intentX+by*challenger.body.intentY)/Math.max(0.001,ballDistance*intent);
-          const assisted=humanVsBot && intent>=0.15 && toward>=0.25 &&
+          const assisted=humanVsBot && intent>=0.15 && toward>=0.05 &&
             distance<=HUMAN_BOT_TACKLE_BODY && ballDistance<=HUMAN_BOT_TACKLE_BALL;
           const slide=match.entries.get(challenger.body.id);
           const slideToward=ballDistance<0.01?1:(bx*(slide?.slideDx||0)+by*(slide?.slideDy||0))/ballDistance;
-          const sliding=slide && now()<slide.slideUntil && slideToward>=0.35 &&
-            distance<=HUMAN_BOT_TACKLE_BODY && ballDistance<=HUMAN_BOT_TACKLE_BALL;
+          const sliding=slide && now()<slide.slideUntil && slideToward>=0.05 &&
+            distance<=SLIDE_TACKLE_BODY && ballDistance<=SLIDE_TACKLE_BALL;
           if(!sliding && !assisted && (locked || !bodyContact))continue;
-          if(!candidate||ballDistance<candidate.ballDistance)candidate={...challenger,distance,ballDistance,key};
+          if(!candidate||ballDistance<candidate.ballDistance)candidate={...challenger,distance,ballDistance,key,humanVsBot};
         }
       }
     }
@@ -580,7 +583,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       length = Math.hypot(dx, dy);
     }
     if (length < 1e-6) { dx = body.team === 0 ? 1 : -1; dy = 0; length = 1; }
-    match.control = { id: body.id, dx: dx / length, dy: dy / length, protectedUntil: now() + CONTROL_PROTECT_MS };
+    match.control = { id: body.id, dx: dx / length, dy: dy / length, protectedUntil: now() + (candidate.humanVsBot ? HUMAN_STEAL_PROTECT_MS : CONTROL_PROTECT_MS) };
   }
 
   // Bolas lentas são dominadas no contato. Chutes rápidos continuam rebatendo no corpo.

@@ -1081,3 +1081,21 @@ test('long slide travels 75 units at normal speed without held input',()=>{
  f.advance(50); f.advance(50);
  assert.equal(p.x,end);
 });
+
+test('slide steals a nearby controlled ball before body collision',()=>{
+ const f=fixture();f.start();
+ f.move(2,0,1,20);f.move(1,1,0,20);
+ assert.equal(f.latest().owner,1);
+ f.move(2,0,-1,20);
+ let tried=false;
+ for(let i=0;i<40;i++){
+   const st=f.latest(),a=st.players.find(p=>p.id===2),b=st.players.find(p=>p.id===1);
+   const dx=st.ball.x-a.x,dy=st.ball.y-a.y,d=Math.hypot(dx,dy),gap=Math.hypot(a.x-b.x,a.y-b.y);
+   if(gap<=32&&!tried&&gap>15){
+     f.request(2,'slide',{match:st.match,round:st.round,after:0,dx:dx/d,dy:dy/d});tried=true;
+   }
+   f.request(2,'move',{dx:dx/d,dy:dy/d}); f.advance(50);
+   if(f.latest().owner===2){assert.ok(tried);assert.ok(gap<=22+6.25);return;}
+ }
+ assert.fail('nearby slide should win possession');
+});

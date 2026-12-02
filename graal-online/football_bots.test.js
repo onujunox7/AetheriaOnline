@@ -67,7 +67,7 @@ test('human tackle assistance wins nearby bot possession without distant steals'
      const bot=state.players.find(e=>e.id===previous.owner),self=state.players.find(e=>e.id===1);
      if(bot?.team===1){
        const distance=Math.hypot(bot.x-self.x,bot.y-self.y);
-       assert.ok(distance<=17+6.25,'no remote tackles; allow one substep of subsequent motion');
+       assert.ok(distance<=20+6.25,'no remote tackles; allow one step of subsequent motion');
        if(distance>12.15)assisted++;
      }
    }
