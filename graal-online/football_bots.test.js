@@ -13,8 +13,9 @@ for(const size of [1,2,3,4,5])test('solo '+size+'v'+size+' fills vacancies, bots
  assert.equal(new Set(initial.players.map(x=>x.id)).size,size*2);
  assert.equal(initial.players.find(x=>x.id===1).position,'keeper');
  assert.equal(players.size,1);
- for(let i=0;i<500;i++){t+=50;game.tick();}
- const current=last('state');assert.ok(current.players.some(x=>x.bot&&initial.players.some(y=>y.id===x.id&&Math.hypot(x.x-y.x,x.y-y.y)>10)));
+ let moved=false;
+ for(let i=0;i<500;i++){t+=50;game.tick();moved ||= last('state').players.some(x=>x.bot&&initial.players.some(y=>y.id===x.id&&Math.hypot(x.x-y.x,x.y-y.y)>10));}
+ const current=last('state');assert.ok(moved,'bots move even if a goal resets their positions at the final sample');
  assert.ok(current.players.every(x=>Number.isFinite(x.x)&&Number.isFinite(x.y)));
  assert.ok(current.holder>=0&&current.owner>=0);
  send('leave');assert.equal(game.has(p),false);assert.equal(p.x,100);assert.equal(p.y,100);
@@ -28,4 +29,21 @@ test('host can toggle bots, guest cannot; no bots in ctf',()=>{
  assert.equal(p.ws.out.filter(x=>x.op==='lobby').at(-1).room.canStart,enabled);
  send('leave');
  }
+});
+
+for(const size of [2,3,4,5])for(const position of ['attacker','keeper'])test('bots avoid collision deadlocks '+size+'v'+size+' '+position,()=>{
+ let t=10000,state;const p={id:1,nm:'Host',ok:true,hp:100,x:100,y:100,ws:{readyState:1}},players=new Map([[1,p]]);
+ const game=make({players,send:(_,m)=>{if(m.op==='state')state=m;},authorized:()=>true,viewPlayer:p=>({id:p.id}),now:()=>t});
+ const send=(op,fields={})=>game.handle(p,{version:2,op,...fields});
+ send('create',{name:'Training',size,duration:120,team:0,bots:true});send('room_position',{position,slot:0});send('start');
+ let anchor=null,stuck=0,playing=0;
+ for(let i=0;i<2000;i++){
+   t+=50;game.tick();
+   if(state?.phase!=='playing'||state.owner===1||state.holder===1){anchor=null;stuck=0;continue;}
+   playing++;
+   if(!anchor||Math.hypot(state.ball.x-anchor.x,state.ball.y-anchor.y)>15){anchor={...state.ball};stuck=0;}else stuck+=50;
+   assert.ok(stuck<3000,'ball trapped in bot collision for '+stuck+' ms');
+   assert.ok(state.players.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y)));
+ }
+ assert.ok(playing>200,'exercises live bot play');
 });

@@ -190,6 +190,8 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       entry.sequenced = false;
       entry.pendingKick = null;
       entry.botKick = null;
+      entry.botBlocked = 0;
+      entry.botDetour = null;
       entry.kickAck = 0;
       entry.kickOk = false;
       entry.kickAt = -Infinity;
@@ -641,6 +643,70 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     }
   }
 
+  // Evaluate a kick lane using real player circles, not just the direction of the goal.
+  function botClearance(match,entry){
+    const forward=entry.team===0?1:-1, mid=FIELD.y+FIELD.h/2;
+    const base=Math.atan2(mid-entry.y,(forward===1?FIELD.x+FIELD.w:FIELD.x)-entry.x);
+    let best=null;
+    for(const turn of [0,0.4,-0.4,0.85,-0.85,1.35,-1.35,1.7,-1.7]){
+      const angle=base+turn,dx=Math.cos(angle),dy=Math.sin(angle);
+      if(dx*forward < -0.35)continue;
+      const sx=entry.x+dx*CONTROL_DISTANCE,sy=entry.y+dy*CONTROL_DISTANCE;
+      let clearance=100;
+      for(const other of match.entries.values()){
+        if(other.id===entry.id)continue;
+        const ox=other.x-sx,oy=other.y-sy;
+        const projection=ox*dx+oy*dy;
+        if(projection < -BODY || projection>100)continue;
+        clearance=Math.min(clearance,Math.hypot(ox-dx*Math.max(0,projection),oy-dy*Math.max(0,projection)));
+      }
+      const wallPenalty=(sy+dy*40<FIELD.y+RADIUS||sy+dy*40>FIELD.y+FIELD.h-RADIUS)?30:0;
+      const score=Math.min(clearance,32)-Math.abs(turn)*7-wallPenalty;
+      if(!best||score>best.score)best={dx,dy,score};
+    }
+    return best?{dx:best.dx,dy:best.dy}:{dx:forward,dy:0};
+  }
+  // Look ahead for a blocked lane and pick a stable route around the obstacle.
+  // The movement itself still passes through the same solid-body collision.
+  function botAvoid(match,entry,dx,dy){
+    const len=Math.hypot(dx,dy);
+    if(len<0.001){entry.botDetour=null;return {dx,dy};}
+    const step=(match.control?.id===entry.id?CONTROL_SPEED:SPEED)*STEP/1000*len;
+    const angle=Math.atan2(dy,dx),limits=FIELD;
+    function trial(turn){
+      const vx=Math.cos(angle+turn),vy=Math.sin(angle+turn);
+      const targetX=Math.max(limits.x+8,Math.min(limits.x+limits.w-8,entry.x+vx*step));
+      const targetY=Math.max(limits.y+8,Math.min(limits.y+limits.h-8,entry.y+vy*step));
+      const x=clipPlayerAxis(match,entry,targetX,'x');
+      const y=clipPlayerAxis(match,{...entry,x},targetY,'y');
+      const moved=Math.hypot(x-entry.x,y-entry.y);
+      let lane=32;
+      for(const other of match.entries.values()){
+        if(other.id===entry.id)continue;
+        const ox=other.x-entry.x,oy=other.y-entry.y;
+        const along=ox*vx+oy*vy;
+        if(along<=0||along>32)continue;
+        lane=Math.min(lane,Math.abs(ox*vy-oy*vx));
+      }
+      return {vx,vy,moved,lane,turn,score:moved/Math.max(step,0.001)*4+Math.min(lane,18)/18*3+Math.cos(turn)*2};
+    }
+    const direct=trial(0);
+    if(direct.moved>=step*0.85&&direct.lane>=BODY*2+2){
+      entry.botDetour=null;return {dx,dy};
+    }
+    // Keep the same side briefly so two facing bots do not mirror each other every tick.
+    const sign=entry.botDetour&&entry.botDetour.until>now()?entry.botDetour.sign:((entry.slot+entry.team)%2?1:-1);
+    let best=direct;
+    for(const turn of [sign*0.75,sign*1.3,sign*1.85,-sign*0.75,-sign*1.3,-sign*1.85,sign*2.5,-sign*2.5]){
+      const option=trial(turn);
+      if(Math.sign(turn)===sign)option.score+=0.55;
+      if(option.score>best.score)best=option;
+    }
+    if(best.turn!==0&&(!entry.botDetour||entry.botDetour.until<=now()||entry.botDetour.sign!==Math.sign(best.turn))){
+      entry.botDetour={sign:Math.sign(best.turn),until:now()+450};
+    }
+    return {dx:best.vx*len,dy:best.vy*len};
+  }
   function botInput(match,entry){
     const ball=match.ball, direction=entry.team===0?1:-1, mid=FIELD.y+FIELD.h/2;
     const goalX=direction===1?FIELD.x+FIELD.w+12:FIELD.x-12;
@@ -667,9 +733,8 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
         ty=Math.max(FIELD.y+16,Math.min(FIELD.y+FIELD.h-16,mid+(entry.slot===0?-1:1)*(entry.position==='midfielder'?95:65)));
       }
     }
-    if(!match.holder&&(!owner||owner.id===entry.id)&&dist<=REACH&&(Math.abs(goalX-entry.x)<180||entry.position==='keeper')){
-      const dx=goalX-entry.x,dy=mid-entry.y,len=Math.hypot(dx,dy)||1;
-      entry.botKick={dx:dx/len,dy:dy/len};
+    if(!match.holder&&(!owner||owner.id===entry.id)&&dist<=REACH&&(Math.abs(goalX-entry.x)<180||entry.position==='keeper'||entry.botBlocked>=450)){
+      entry.botKick=botClearance(match,entry);
     }
     // Aproxima o portador pelo corpo, não apenas pela bola à frente dele.
     if(owner&&owner.team!==entry.team&&!match.holder&&entry.position!=='keeper'){
@@ -698,7 +763,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       len=Math.hypot(dx,dy);
     }
     const scale=Math.min(0.88,len/(SPEED*STEP/1000))/Math.max(0.001,len);
-    return {dx:dx*scale,dy:dy*scale};
+    return botAvoid(match,entry,dx*scale,dy*scale);
   }
   // Resolve movement against solid player circles on each axis, preserving sliding.
   function clipPlayerAxis(match,entry,target,axis){
@@ -736,6 +801,11 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       if(entry.bot||!blocksMove(p,{x:entry.x,y:entry.y},{x:solidX,y:entry.y}))entry.x=solidX;
       const solidY=clipPlayerAxis(match,entry,targetY,"y");
       if(entry.bot||!blocksMove(p,{x:entry.x,y:entry.y},{x:entry.x,y:solidY}))entry.y=solidY;
+      if(entry.bot){
+        const intended=Math.hypot(dx,dy)*speed*STEP/1000;
+        const actual=Math.hypot(entry.x-x0,entry.y-y0);
+        entry.botBlocked=intended>1&&actual<intended*0.4?Math.min(1500,(entry.botBlocked||0)+STEP):Math.max(0,(entry.botBlocked||0)-STEP);
+      }
       if(p){p.x = entry.x;p.y = entry.y;p.uT = now();}
       if (dx || dy) {
         entry.facing = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'Right' : 'Left') : (dy > 0 ? 'Down' : 'Up');
