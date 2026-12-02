@@ -831,7 +831,9 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
     const motion = [];
     for (const entry of match.entries.values()) {
       const p = players.get(entry.id);
-      const owner = entry.bot ? players.get(match.owner) : p;
+      // Bots have no player record. Use their own match space for furniture collisions.
+      const collisionPlayer = entry.bot ? { id: entry.id, in: interior ? 1 : 0, football: match.id } : p;
+      if (!collisionPlayer) continue;
       const input = entry.sequenced ? entry.inputs.shift() : null;
       const fresh = !entry.sequenced && now() - entry.inputAt <= 250;
       const move = entry.bot ? botMove(match, entry) : null;
@@ -843,8 +845,8 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
       const speed = (match.holder === entry.id ? DRIBBLE_SPEED : SPEED) * (entry.bot ? BOT_SPEED : 1);
       const targetX = clamp(entry.x + dx * speed * STEP / 1000, court.x + 8, court.x + court.w - 8);
       const targetY = clamp(entry.y + dy * speed * STEP / 1000, court.y + 8, court.y + court.h - 8);
-      if (!blocksMove(owner, { x: entry.x, y: entry.y }, { x: targetX, y: entry.y })) entry.x = targetX;
-      if (!blocksMove(owner, { x: entry.x, y: entry.y }, { x: entry.x, y: targetY })) entry.y = targetY;
+      if (!blocksMove(collisionPlayer, { x: entry.x, y: entry.y }, { x: targetX, y: entry.y })) entry.x = targetX;
+      if (!blocksMove(collisionPlayer, { x: entry.x, y: entry.y }, { x: entry.x, y: targetY })) entry.y = targetY;
       if (p) { put(p, entry.x, entry.y); p.uT = now(); }
       const length = Math.hypot(dx, dy);
       const facing = input && input.facing && Math.hypot(input.facing.x, input.facing.y) > 1e-6 ? input.facing : null;

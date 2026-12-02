@@ -530,3 +530,39 @@ test('modo interior recusa quem está no mundo aberto', () => {
   assert.match(last(outside, 'error').message, /quadra/);
   assert.equal(game.has(outside), false);
 });
+
+test('bots use a valid collision context with actual speakers and televisions, even after host disconnect', () => {
+  const media = {};
+  for (const interior of [false, true]) {
+    let speakers, televisions, calls = 0, botCalls = 0;
+    const f = setup({extra:{interior, blocksMove(p, from, to) {
+      assert.ok(p, 'collision context must exist');
+      assert.equal(!!p.in, interior);
+      assert.match(p.football, /^basketball-/);
+      calls++;
+      if(p.id<0)botCalls++;
+      return speakers.blocksMove(p,from,to)||televisions.blocksMove(p,from,to);
+    }}});
+    const opts = {players:f.players,send:()=>{},authorized:()=>true,media,now:()=>f.clock.t};
+    speakers = require('./speakers')(opts);
+    televisions = require('./televisions')(opts);
+    speakers.restore({boxes:[{id:'a'.repeat(20),x:100,y:100,volume:50,tracks:[],space:{inside:interior}}]});
+    televisions.restore({screens:[{id:'b'.repeat(20),x:200,y:200,volume:50,scale:1,space:{inside:interior}}]});
+    const a=f.add(1,{in:interior?1:0,ix:100,iy:100});
+    const b=f.add(2,{in:interior?1:0,ix:100,iy:100});
+    f.create(a,{size:5,bots:true});
+    f.join(b,f.game.roomOf(a),1);
+    f.game.handle(a,{op:'start'});
+    f.advance(12000);
+    assert.ok(calls>0 && botCalls>0);
+    f.game.disconnect(a.id);
+    f.players.delete(a.id);
+    const before=botCalls;
+    f.advance(12000);
+    assert.ok(botCalls>before,'bots continue with no original host');
+    assert.ok(f.game.matchOf(b));
+    f.game.disconnect(b.id);
+    f.players.delete(b.id);
+    f.advance(1000);
+  }
+});
