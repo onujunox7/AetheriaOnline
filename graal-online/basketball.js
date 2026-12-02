@@ -183,7 +183,7 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
     for (const entry of match.entries.values()) {
       if (entry.bot) {
         // Bot: aparece como um jogador comum, com a aparência de quem está na partida e o nome "Bot N".
-        if (owner) list.push({ ...viewPlayer(owner), id: entry.id, nm: entry.nm, an: entry.an, ia: entry.an, mt: 0, bl: 0, bp: undefined,
+        if (owner) list.push({ b:19,h:36,s:0.6,al:1,fl:0,hp:100,hm:100,bot:1,id: entry.id, nm: entry.nm, an: entry.an, ia: entry.an, mt: 0, bl: 0, bp: undefined,
           ba: undefined, bw: undefined, bx: undefined, by: undefined, r: undefined, ctf: undefined, cy: 0, x: entry.x, y: entry.y,
           team: entry.team, slot: entry.slot, ack: 0 });
         continue;

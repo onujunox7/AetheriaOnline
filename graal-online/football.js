@@ -77,10 +77,9 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
   }
 
   function roster(match) {
-    const owner=[...match.entries.values()].find(e=>!e.bot&&players.has(e.id));
     return [...match.entries.values()].filter(entry => entry.bot||players.has(entry.id)).map(entry => {
       const p = players.get(entry.id);
-      const appearance=entry.bot ? (owner?viewPlayer(players.get(owner.id)):{}) : viewPlayer(p);
+      const appearance=entry.bot ? {b:19,h:36,s:0.6,al:1,fl:0,hp:100,hm:100} : viewPlayer(p);
       return { ...appearance, ...(entry.bot?{id:entry.id,nm:entry.nm,an:entry.an,bot:1,mt:0,cy:0,in:0,il:null}:{}), x: entry.x, y: entry.y, team: entry.team, position: entry.position, slot: entry.slot, ack: entry.ack, keeper: entry.position === 'keeper' };
     });
   }
@@ -606,14 +605,16 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       return {dx:0,dy:0};
     }
     let tx=ball.x,ty=ball.y;
-    if(entry.position==='keeper'&&owner?.id!==entry.id){
+    if(entry.position==='keeper'&&owner?.id!==entry.id&&[...match.entries.values()].some(e=>e.bot&&e.team===entry.team&&e.position!=='keeper')){
       const area=keeperArea(entry.team);
       tx=area.x+area.w/2;ty=Math.max(area.y+10,Math.min(area.y+area.h-10,ball.y));
       if(insideArea(entry.team,ball.x,ball.y)&&!match.holder){tx=ball.x;ty=ball.y;}
     }else if(owner?.id===entry.id){
       tx=goalX;ty=mid;
     }else{
-      const teammates=[...match.entries.values()].filter(e=>e.team===entry.team&&e.position!=='keeper');
+      const ownBots=[...match.entries.values()].filter(e=>e.bot&&e.team===entry.team);
+      const fieldBots=ownBots.filter(e=>e.position!=='keeper');
+      const teammates=fieldBots.length?fieldBots:ownBots;
       const nearest=teammates.reduce((best,e)=>!best||Math.hypot(e.x-ball.x,e.y-ball.y)<Math.hypot(best.x-ball.x,best.y-ball.y)?e:best,null);
       if(owner?.team===entry.team||nearest?.id!==entry.id){
         tx=Math.max(FIELD.x+16,Math.min(FIELD.x+FIELD.w-16,ball.x+direction*(entry.position==='midfielder'?-65:55)));
@@ -624,8 +625,24 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       const dx=goalX-entry.x,dy=mid-entry.y,len=Math.hypot(dx,dy)||1;
       kick({id:entry.id},match,{dx:dx/len,dy:dy/len});
     }
-    const dx=tx-entry.x,dy=ty-entry.y,len=Math.hypot(dx,dy);
-    return len<4?{dx:0,dy:0}:{dx:dx/len*0.88,dy:dy/len*0.88};
+    // Aproxima o portador pelo corpo, não apenas pela bola à frente dele.
+    if(owner&&owner.team!==entry.team&&!match.holder&&entry.position!=='keeper'){
+      const nearest=[...match.entries.values()].filter(e=>e.bot&&e.team===entry.team&&e.position!=='keeper').sort((a,b)=>Math.hypot(a.x-owner.x,a.y-owner.y)-Math.hypot(b.x-owner.x,b.y-owner.y))[0];
+      if(nearest?.id===entry.id){tx=owner.x;ty=owner.y;}
+    }
+    let dx=tx-entry.x,dy=ty-entry.y,len=Math.hypot(dx,dy);
+    if(len<3)return {dx:0,dy:0};
+    // Separação leve evita bots empilhados em posições de apoio.
+    if(owner?.id!==entry.id&&Math.hypot(ball.x-tx,ball.y-ty)>20){
+      for(const other of match.entries.values()){
+        if(other.id===entry.id||other.team!==entry.team)continue;
+        const ox=entry.x-other.x,oy=entry.y-other.y,gap=Math.hypot(ox,oy);
+        if(gap>0.01&&gap<20){dx+=ox/gap*(20-gap)*0.9;dy+=oy/gap*(20-gap)*0.9;}
+      }
+      len=Math.hypot(dx,dy);
+    }
+    const scale=Math.min(0.88,len/(SPEED*STEP/1000))/Math.max(0.001,len);
+    return {dx:dx*scale,dy:dy*scale};
   }
   function step(match) {
     const motion = [];
