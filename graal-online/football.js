@@ -19,8 +19,8 @@ const CONTROL_PROTECT_MS = 200; // prevent multiple steals during the same conta
 const SLIDE_MS=600, SLIDE_CD=1200, FALL_MS=450;
 const HUMAN_BOT_TACKLE_BODY = BODY*2+8;
 const HUMAN_BOT_TACKLE_BALL = BODY+RADIUS+9;
-const SLIDE_TACKLE_BODY = BODY*2+10;
-const SLIDE_TACKLE_BALL = BODY+RADIUS+10;
+const SLIDE_TACKLE_BODY = BODY*2+20;
+const SLIDE_TACKLE_BALL = BODY+RADIUS+20;
 const HUMAN_STEAL_PROTECT_MS = 350;
 const POST = 2;            // raio da trave
 const REACH = 22;          // alcance máximo do chute
@@ -566,7 +566,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
             distance<=HUMAN_BOT_TACKLE_BODY && ballDistance<=HUMAN_BOT_TACKLE_BALL;
           const slide=match.entries.get(challenger.body.id);
           const slideToward=ballDistance<0.01?1:(bx*(slide?.slideDx||0)+by*(slide?.slideDy||0))/ballDistance;
-          const sliding=slide && now()<slide.slideUntil && slideToward>=0.05 &&
+          const sliding=slide && now()<slide.slideUntil && slideToward>=-0.10 &&
             distance<=SLIDE_TACKLE_BODY && ballDistance<=SLIDE_TACKLE_BALL;
           if(!sliding && !assisted && (locked || !bodyContact))continue;
           if(!candidate||ballDistance<candidate.ballDistance)candidate={...challenger,distance,ballDistance,key,humanVsBot,sliding,carrier};
