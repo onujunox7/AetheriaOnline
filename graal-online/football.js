@@ -16,6 +16,7 @@ const AREA_DEPTH = 56;
 const BODY = 6;            // raio do corpo do jogador
 const CONTROL_DISTANCE = BODY + RADIUS + 1;
 const CONTROL_PROTECT_MS = 200; // prevent multiple steals during the same contact // bola protegida permanece aos pés
+const SLIDE_MS=300, SLIDE_CD=1200;
 const HUMAN_BOT_TACKLE_BODY = BODY*2+5; // small assisted reach, only against bots
 const HUMAN_BOT_TACKLE_BALL = BODY+RADIUS+6;
 const POST = 2;            // raio da trave
@@ -83,14 +84,14 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     return [...match.entries.values()].filter(entry => entry.bot||players.has(entry.id)).map(entry => {
       const p = players.get(entry.id);
       const appearance=entry.bot ? {b:19,h:36,s:0.6,al:1,fl:0,hp:100,hm:100} : viewPlayer(p);
-      return { ...appearance, ...(entry.bot?{id:entry.id,nm:entry.nm,an:entry.an,bot:1,mt:0,cy:0,in:0,il:null}:{}), x: entry.x, y: entry.y, team: entry.team, position: entry.position, slot: entry.slot, ack: entry.ack, kickAck:entry.kickAck||0,kickOk:!!entry.kickOk, keeper: entry.position === 'keeper' };
+      return { ...appearance, ...(entry.bot?{id:entry.id,nm:entry.nm,an:entry.an,bot:1,mt:0,cy:0,in:0,il:null}:{}), x: entry.x, y: entry.y, team: entry.team, position: entry.position, slot: entry.slot, ack: entry.ack, kickAck:entry.kickAck||0,kickOk:!!entry.kickOk, keeper: entry.position === 'keeper', slide: Math.max(0,(entry.slideUntil||0)-now()), slideCd:Math.max(0,(entry.slideReady||0)-now()), slideDx:entry.slideDx||0, slideDy:entry.slideDy||0 };
     });
   }
 
   function state(match) {
     const time = now();
     return {
-      op: 'state', match: match.id, movement: 3, physics:2, selection: 1, formation: 1, round: match.round,
+      op: 'state', match: match.id, movement: 3, physics:2, slide:1, selection: 1, formation: 1, round: match.round,
       phase: match.phase, field: FIELD, score: [...match.score], holder: match.holder, hold: match.hold,
       owner: match.control ? match.control.id : 0,
       remaining: match.ends ? Math.max(0, match.ends - time) : match.duration,
@@ -191,6 +192,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       entry.ack = 0;
       entry.sequenced = false;
       entry.pendingKick = null;
+      entry.pendingSlide=null; entry.slideUntil=entry.slideReady=0; entry.slideDx=entry.slideDy=0;
       entry.botKick = null;
       entry.botBlocked = 0;
       entry.botDetour = null;
@@ -375,6 +377,13 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       return;
     }
     if (m.op === 'keeper') return error(p, 'Escolha a posição no menu do futebol.');
+    if (m.op === 'slide') {
+      const e=match.entries.get(p.id),len=Math.hypot(m.dx,m.dy);
+      if(!e||match.phase!=='playing'||m.match!==match.id||m.round!==match.round||!Number.isFinite(m.dx)||!Number.isFinite(m.dy)||len<0.01||len>1.21||
+        !Number.isSafeInteger(m.after)||m.after<e.ack||m.after>e.received||e.pendingSlide||time<(e.slideReady||0)||match.holder===e.id||match.control?.id===e.id)return;
+      e.pendingSlide={after:m.after,dx:m.dx/len,dy:m.dy/len};
+      return;
+    }
     if (m.op === 'kick') {
       const entry = match.entries.get(p.id);
       if(m.kickSeq!==undefined&&(!Number.isSafeInteger(m.kickSeq)||m.kickSeq<=entry.kickAck||m.kickSeq>1e9||entry.pendingKick))return;
@@ -548,7 +557,11 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
           const toward=ballDistance<0.01?1:(bx*challenger.body.intentX+by*challenger.body.intentY)/Math.max(0.001,ballDistance*intent);
           const assisted=humanVsBot && intent>=0.15 && toward>=0.25 &&
             distance<=HUMAN_BOT_TACKLE_BODY && ballDistance<=HUMAN_BOT_TACKLE_BALL;
-          if(!assisted && (locked || !bodyContact))continue;
+          const slide=match.entries.get(challenger.body.id);
+          const slideToward=ballDistance<0.01?1:(bx*(slide?.slideDx||0)+by*(slide?.slideDy||0))/ballDistance;
+          const sliding=slide && now()<slide.slideUntil && slideToward>=0.35 &&
+            distance<=HUMAN_BOT_TACKLE_BODY && ballDistance<=HUMAN_BOT_TACKLE_BALL;
+          if(!sliding && !assisted && (locked || !bodyContact))continue;
           if(!candidate||ballDistance<candidate.ballDistance)candidate={...challenger,distance,ballDistance,key};
         }
       }
@@ -805,6 +818,12 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       const dx = ai?ai.dx:input ? input.dx : (fresh ? entry.dx : 0);
       const dy = ai?ai.dy:input ? input.dy : (fresh ? entry.dy : 0);
       if (input) entry.ack = input.seq;
+      if(entry.pendingSlide && entry.ack>=entry.pendingSlide.after){
+        const req=entry.pendingSlide;entry.pendingSlide=null;
+        if(match.holder!==entry.id&&match.control?.id!==entry.id&&now()>=(entry.slideReady||0)){
+          entry.slideUntil=now()+SLIDE_MS;entry.slideReady=now()+SLIDE_CD;entry.slideDx=req.dx;entry.slideDy=req.dy;
+        }
+      }
       const x0 = entry.x;
       const y0 = entry.y;
       const limits = match.holder === entry.id ? keeperArea(entry.team) : FIELD;

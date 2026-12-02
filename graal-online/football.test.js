@@ -1056,3 +1056,16 @@ test('crowded match prevents instant consecutive possession transfers',()=>{
  }
  assert.ok(transfers>0,'exercise an actual contested possession transfer');
 });
+
+test('slide window, cooldown and invalid requests',()=>{
+ const f=fixture();f.start();
+ const st=f.latest(), action={match:st.match,round:st.round,after:0,dx:1,dy:0};
+ const get=()=>f.latest().players.find(p=>p.id===1);
+ f.request(1,'slide',{...action,dx:99});f.advance(50);assert.equal(get().slide,0);
+ f.request(1,'slide',{...action,round:st.round+1});f.advance(50);assert.equal(get().slide,0);
+ f.request(1,'slide',action);f.advance(50);assert.ok(get().slide>0);assert.equal(get().slideCd,1200);
+ for(let i=0;i<7;i++)f.advance(50);assert.equal(get().slide,0);
+ f.request(1,'slide',action);f.advance(50);assert.equal(get().slide,0);
+ for(let i=0;i<24;i++)f.advance(50);
+ f.request(1,'slide',action);f.advance(50);assert.ok(get().slide>0);
+});
