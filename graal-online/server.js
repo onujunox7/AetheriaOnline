@@ -800,6 +800,8 @@ function applyLooks(p,state){
 const {RewardWorld}=require('./reward-world');
 const {CombatRewards}=require('./combat-rewards');
 const economy=new Economy(pgPool),rewardWorld=new RewardWorld(path.join(__dirname,'reward-data'));
+const {ZeldaHarvest,playerInside:inZeldaHarvest}=require('./zelda-harvest');
+const zeldaHarvest=new ZeldaHarvest(path.join(__dirname,'reward-data','zelda-harvest.json'),economy);
 const {Guilds}=require('./guilds');
 const GUILD_CREATE_FEE=process.env.AETHERIA_GUILD_CREATE_FEE===undefined?1000:Number(process.env.AETHERIA_GUILD_CREATE_FEE);
 if(!Number.isSafeInteger(GUILD_CREATE_FEE)||GUILD_CREATE_FEE<0||GUILD_CREATE_FEE>1000000000)throw new Error('AETHERIA_GUILD_CREATE_FEE inválida');
@@ -849,7 +851,7 @@ async function economicRequest(p,m){
  const reply=result=>{if(!authorized())return;if(result.state&&!p.itemDrops&&Array.isArray(result.state.drops))result={...result,state:{...result.state,drops:result.state.drops.filter(d=>!d.k)}};if(wantsCompact)result=compactEconomyResult(result,knownLooks);sendTo(p.ws,{t:'eco',rid:m.rid,op:m.op,account,...result});};
  if(!authorized()||!p.economyClient||typeof m.rid!=='string'||!/^[a-f0-9]{32}$/.test(m.rid))return;
  const now=Date.now();if(now-(p.ecoWindow||0)>1000){p.ecoWindow=now;p.ecoCount=0;}if(++p.ecoCount>30){reply({ok:false,code:'busy'});return;}
- if(p.fishing&&['consume','hit','bush','chest','pickup'].includes(m.op)){reply({ok:false,code:'busy'});return;}
+ if(p.fishing&&['consume','hit','bush','chest','pickup','zelda_grass'].includes(m.op)){reply({ok:false,code:'busy'});return;}
  if(p.spar&&['consume','buy','pickup'].includes(m.op)){reply({ok:false,code:'busy'});return;}
  if(p.ecoBusy){reply({ok:false,code:'busy'});return;}
  if(p.ctf&&!['sync','look_equip'].includes(m.op)){reply({ok:false,code:'busy'});return;}
@@ -867,6 +869,10 @@ async function economicRequest(p,m){
   else if(m.op==='equip')result=await economy.equip(p,m,authorized);
   else if(m.op==='hit')result=await combatRewards.hit(p,m,SP.add,authorized);
   else if(m.op==='consume')result=await economy.consume(p,m,authorized);
+  else if(m.op==='zelda_grass'&&p.groundDrops){
+   result=await zeldaHarvest.cut(p,m,authorized);
+   if(result.cut&&result.cut.until>Date.now()){zeldaHarvest.remember(result.cut);const c=result.cut;for(const q of P.values())if(inZeldaHarvest(q))sendTo(q.ws,{t:'zh',a:[[c.x,c.y,c.until-Date.now()]]});}
+  }
   else if(m.op==='pickup'&&p.groundDrops)result=await economy.pickup(p,m,authorized);
   else if(m.op==='admin_drop'&&p.groundDrops)result=await economy.adminDrop(p,m,authorized);
   else if(m.op==='bush'||m.op==='chest'){rewardWorld.refresh(cfg);result=await economy.reward(p,m,rewardWorld,authorized);}
@@ -1260,7 +1266,7 @@ wss.on('connection', (ws, req) => {
   const p = { id, ws, x: 0, y: 0, nm: '?', an: 'Idle_Down', al: 1, b: 0, h: 0, s: 0, sw: 0, ok: 0, bs: null, hs: null, c: null, e: null, lastChat: 0, bT: 0, bN: 0, svT: 0, acc: null,
     role: 0, uh: null, muted: 0, authFails: 0, cmdT: 0, spT: 0 };
   P.set(id, p);
-  sendTo(ws, { t: 'id', id, v: 3, economy: 1, ground_drops: 1, item_drops: 1, fishing: 1, ctf:1, fishing_range:fishing.maxCastDistance });
+  sendTo(ws, { t: 'id', id, v: 3, economy: 1, ground_drops: 1, item_drops: 1, zelda_harvest: 1, fishing: 1, ctf:1, fishing_range:fishing.maxCastDistance });
   if (HOST) sendTo(ws, { t: 'host', v: 0 }); // já existe anfitrião: este cliente só copia os monstros
   sendTo(ws, spAll()); // spawns de monstros (iguais para todos)
   sendTo(ws, npAll()); // NPCs vendedores (iguais para todos)
@@ -1315,11 +1321,12 @@ wss.on('connection', (ws, req) => {
   ws.on('message', d => {
     let m; try { m = JSON.parse(d) } catch (e) { return }
     if (!m || typeof m !== 'object') return;
+    if(m.t==='zh'){if(d.length<=128&&inZeldaHarvest(p)&&Date.now()-(p.zhSyncAt||0)>1000){p.zhSyncAt=Date.now();sendTo(ws,{t:'zh',snapshot:1,a:zeldaHarvest.snapshot()});}return;}
     if(m.t==='fish'){if(p.ctf||p.ctfQueued)return;if(d.length<=512)fishing.handle(p,m);return;}
     if(m.t==='guild'){guildRequest(p,m).catch(()=>{});return;}
     if(m.t==='terr'){if(d.length<=256)territories.handle(p,m);return;}
     if (m.t === 'eco') {
-      if (p.football && ['consume', 'hit', 'bush', 'chest'].includes(m.op)) {
+      if (p.football && ['consume', 'hit', 'bush', 'chest', 'zelda_grass'].includes(m.op)) {
         sendTo(ws, { t: 'eco', rid: m.rid, op: m.op, account: p.acc, ok: false, code: 'busy' }); return;
       }
       economicRequest(p,m).catch(()=>{}); return;
@@ -1594,6 +1601,7 @@ wss.on('connection', (ws, req) => {
          Quem também está dentro desenha o jogador andando de verdade; quem está fora não o vê (ele "entrou"). */
       if (m.in == 1 && Number.isFinite(+m.ix) && Number.isFinite(+m.iy) && Math.abs(+m.ix) <= 1e6 && Math.abs(+m.iy) <= 1e6) {
         p.in = 1; p.ix = Math.round(+m.ix); p.iy = Math.round(+m.iy); p.ia = normAn(m.ia);
+        if(/^Attack_(Up|Down|Left|Right)$/i.test(p.ia))p.zeldaAttackAt=Date.now();
         p.il = { x: p.ix, y: p.iy, f: (/(Up|Down|Left|Right)$/.exec(p.ia) || [])[1] || 'Down', r: Number.isFinite(+m.x) && Number.isFinite(+m.y) ? { x: Math.round(+m.x), y: Math.round(+m.y) } : null }; // também serve para gravar na conta se ele sair
       } else { p.in = 0; p.il = null } // voltou ao mundo aberto
       p.tw = p.in && typeof m.tw === 'string' && /^[A-Za-z0-9_]{1,32}$/.test(m.tw) ? m.tw : ''; // dentro da torre de um território (id): territories.js aceita esse caso

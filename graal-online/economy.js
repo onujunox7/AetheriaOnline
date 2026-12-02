@@ -2,6 +2,7 @@
 const crypto = require('crypto');
 const DROP_LIFETIME_MS = 15000;
 const looks = require('./custom-looks');
+const {validatePickup:validateZeldaPickup,playerInside:inZeldaHarvest}=require('./zelda-harvest');
 const HATS = new Set(['hat_01','hat_02','hat_03','hat_04','hat_05']);
 const integer = (v, lo, hi, fallback=0) => Number.isSafeInteger(Number(v)) ? Math.max(lo,Math.min(hi,Number(v))) : fallback;
 const parse = (v, fallback={}) => { try { const d=typeof v==='string'?JSON.parse(v):v; return d && typeof d==='object'?d:fallback; } catch { return fallback; } };
@@ -197,7 +198,7 @@ class Economy {
  }
  async pickup(p,request,authorized){
   return this.transact(p.acc,request.rid,digest(['pickup',request.id]),async(state,db)=>{
-   groundPosition(p);
+   if(!inZeldaHarvest(p))groundPosition(p);
    if(typeof request.id!=='string'||!/^[rg]-[a-f0-9]{32}$/.test(request.id))throw error('drop_unavailable');
    const index=(state.drops||[]).findIndex(d=>d.id===request.id);
    let drop,shared=false;
@@ -207,7 +208,8 @@ class Economy {
     drop=row.rows[0]?.state;shared=true;
     if(!drop||drop.taken||drop.expires<=Date.now())throw error('drop_unavailable');
    }
-   if(!near(p,drop.x,drop.y,24))throw error('source_out_of_range');
+   if(drop.place==='zelda_online')validateZeldaPickup(p,drop);
+   else {groundPosition(p);if(!near(p,drop.x,drop.y,24))throw error('source_out_of_range');}
    const kind=drop.k||'',key=kind===''?'gl':kind,cap=kind===''?1000000000:kind==='a'?60:30;
    if(!['','a','b'].includes(kind)||!Number.isSafeInteger(drop.v)||drop.v<1||drop.v>(kind===''?100000:cap))throw error('invalid_reward');
    if(state[key]>=cap||(kind===''&&state.gl+drop.v>cap))throw error('capacity');
