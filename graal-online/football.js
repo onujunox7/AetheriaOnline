@@ -14,7 +14,8 @@ const TURN_RATE = 14;       // radianos por segundo durante uma curva com a bola
 // Física da bola (px, segundos). Jogadores são corpos cinemáticos de massa infinita.
 const AREA_DEPTH = 56;
 const BODY = 6;            // raio do corpo do jogador
-const CONTROL_DISTANCE = BODY + RADIUS + 1; // bola protegida permanece aos pés
+const CONTROL_DISTANCE = BODY + RADIUS + 1;
+const CONTROL_PROTECT_MS = 200; // prevent multiple steals during the same contact // bola protegida permanece aos pés
 const POST = 2;            // raio da trave
 const REACH = 22;          // alcance máximo do chute
 const KICK_MIN = 260;      // chute de longe
@@ -524,7 +525,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
         if (distance > BODY * 2 + 0.15) continue;
         const key = [a.body.id, b.body.id].sort((x, y) => x - y).join(':');
         if(previous.has(key)){touching.add(key);continue;}
-        if (!match.control) continue;
+        if (!match.control || now() < match.control.protectedUntil) continue;
         let challenger = null;
         if (a.body.id === match.control.id) challenger = b;
         if (b.body.id === match.control.id) challenger = a;
@@ -540,16 +541,17 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     if (!candidate) return;
     touching.add(candidate.key);
     const body = candidate.body;
-    let dx = body.facing ? body.facing.x : body.vx;
-    let dy = body.facing ? body.facing.y : body.vy;
+    // Preserve the actual contact side, rather than jumping to the new owner's facing.
+    let dx = match.ball.x - candidate.x;
+    let dy = match.ball.y - candidate.y;
     let length = Math.hypot(dx, dy);
     if (length < 1e-6) {
-      dx = match.ball.x - candidate.x;
-      dy = match.ball.y - candidate.y;
+      dx = body.facing ? body.facing.x : body.vx;
+      dy = body.facing ? body.facing.y : body.vy;
       length = Math.hypot(dx, dy);
     }
     if (length < 1e-6) { dx = body.team === 0 ? 1 : -1; dy = 0; length = 1; }
-    match.control = { id: body.id, dx: dx / length, dy: dy / length };
+    match.control = { id: body.id, dx: dx / length, dy: dy / length, protectedUntil: now() + CONTROL_PROTECT_MS };
   }
 
   // Bolas lentas são dominadas no contato. Chutes rápidos continuam rebatendo no corpo.
@@ -575,7 +577,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       length = Math.hypot(dx, dy);
     }
     if (length < 1e-6) { dx = body.team === 0 ? 1 : -1; dy = 0; length = 1; }
-    match.control = { id: body.id, dx: dx / length, dy: dy / length };
+    match.control = { id: body.id, dx: dx / length, dy: dy / length, protectedUntil: now() + CONTROL_PROTECT_MS };
     steerDribble(match, body, t, 0);
     return true;
   }
@@ -586,16 +588,22 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     const dt = STEP / 1000 / SUBSTEPS;
     for (let i = 1; i <= SUBSTEPS; i++) {
       const t = i / SUBSTEPS;
-      stealOnBump(match, motion, t);
       const carrier = match.control && motion.find(body => body.id === match.control.id);
       if (match.control && !carrier) match.control = null;
       if (carrier && steerDribble(match, carrier, t, dt)) {
+        // Test contact with the ball at this substep, not its previous position.
+        stealOnBump(match, motion, t);
+        if (match.control.id !== carrier.id) {
+          const next = motion.find(body => body.id === match.control.id);
+          steerDribble(match, next, t, 0);
+        }
         // Também é possível conduzir até dentro do gol; a rodada reinicia normalmente.
         const mouth = Math.abs(ball.y - FIELD.y - FIELD.h / 2) <= FIELD.goal / 2 - RADIUS;
         if (mouth && ball.x > FIELD.x + FIELD.w) { goal(match, 0); return; }
         if (mouth && ball.x < FIELD.x) { goal(match, 1); return; }
         continue;
       }
+      stealOnBump(match, motion, t); // clear contacts while the ball is free
       ball.x += ball.vx * dt;
       ball.y += ball.vy * dt;
       if (catchBall(match, motion, t)) return;

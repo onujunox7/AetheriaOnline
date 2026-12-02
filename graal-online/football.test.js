@@ -1033,3 +1033,26 @@ test('kick confirmation rejects distant shot, accepts real shot and does not imm
  assert.ok(st.bv.x<-200);
  f.advance(50);assert.equal(f.latest().owner,0);assert.ok(f.latest().bv.x<0);
 });
+
+test('crowded match prevents instant consecutive possession transfers',()=>{
+ const f=fixture(6);f.start();
+ let previous=0,round=0,acquired=-1000,transfers=0;
+ for(let step=0;step<480;step++){
+   const st=f.latest();
+   for(const p of st.players){
+     let tx=st.ball.x,ty=st.ball.y;
+     if(st.owner===p.id){tx=p.team===0?FIELD.x+FIELD.w:FIELD.x;ty=FIELD.y+FIELD.h/2;}
+     const dx=tx-p.x,dy=ty-p.y,len=Math.hypot(dx,dy);
+     f.request(p.id,'move',{dx:len>0.1?dx/len:0,dy:len>0.1?dy/len:0});
+   }
+   f.advance(50);
+   const cur=f.latest(),owner=cur.owner;
+   if(cur.round!==round||cur.phase!=='playing'){round=cur.round;previous=0;acquired=-1000;continue;}
+   if(owner!==previous){
+     if(previous&&owner){assert.ok((step-acquired)*50>=200,'consecutive steals too fast');transfers++;}
+     if(owner)acquired=step;
+     previous=owner;
+   }
+ }
+ assert.ok(transfers>0,'exercise an actual contested possession transfer');
+});
