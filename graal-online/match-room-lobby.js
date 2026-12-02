@@ -1,7 +1,7 @@
 'use strict';
 const { randomBytes, createHmac, timingSafeEqual } = require('node:crypto');
 const SIZES = [1,2,3,4,5], DURATIONS = [120,180,240,300,420,600], LIMIT = 12;
-module.exports = function makeRoomLobby({players,emit,eligible,now,launch,isRunning,legacyBusy,onQueue=()=>{}}) {
+module.exports = function makeRoomLobby({players,emit,eligible,now,launch,isRunning,legacyBusy,onQueue=()=>{},positions=null}) {
   const rooms = new Map(), membership = new Map(), watching = new Map(), subscribers = new Map(), attempts = new Map();
   let nextId = 1, lastPublish = -Infinity;
   const err=(p,message)=>{emit(p,{op:'error',message});return true;};
@@ -23,9 +23,15 @@ module.exports = function makeRoomLobby({players,emit,eligible,now,launch,isRunn
     return {id:r.id,name:r.name,host:r.host,hostName:name(r.host),size:r.size,duration:r.duration,
       players:r.members.size,max:r.size*2,spectators:r.watchers.size,status:r.match?(r.match.phase==='finished'?'finished':'playing'):'waiting',lock:!!r.hash,bots:false};
   }
+  function pick(r,team,id,position,slot){
+    if(!positions)return {team};
+    const available=positions.filter(v=>![...r.members].some(([pid,m])=>pid!==id&&m.team===team&&m.position===v[0]&&m.positionSlot===v[1]));
+    const selected=position===undefined?available[0]:available.find(v=>v[0]===position&&v[1]===slot);
+    return selected?{team,position:selected[0],positionSlot:selected[1]}:null;
+  }
   function detail(r,id){
-    const lineups=[[],[]]; for(const [pid,m] of r.members)lineups[m.team].push({id:pid,nm:name(pid),slot:lineups[m.team].length,host:r.host===pid});
-    return {...summary(r),lineups,team:r.members.get(id)?.team??-1,isHost:r.host===id,canStart:!r.match&&r.host===id&&counts(r).every(Boolean)};
+    const lineups=[[],[]]; for(const [pid,m] of r.members)lineups[m.team].push({id:pid,nm:name(pid),slot:lineups[m.team].length,host:r.host===pid,...(positions?{position:m.position,positionSlot:m.positionSlot}:{})});
+    return {...summary(r),lineups,team:r.members.get(id)?.team??-1,isHost:r.host===id,canStart:!r.match&&r.host===id&&counts(r).every(Boolean),...(positions?{positionSelection:true}:{})};
   }
   function sendLobby(p){
     if(!p)return;
@@ -50,7 +56,8 @@ module.exports = function makeRoomLobby({players,emit,eligible,now,launch,isRunn
     if(op==='get'&&m.version===2){subscribers.set(id,now());sendLobby(p);return true;}
     if(op==='leave'&&r){subscribers.set(id,now());remove(id);publish();return !r.match;}
     if(op==='unwatch'||(op==='leave'&&watching.has(id))){subscribers.set(id,now());unwatch(id);publish();return true;}
-    if(!['create','join','watch','team','config','start'].includes(op))return false;
+    if(op==='room_position'&&!positions)return false;
+    if(!['create','join','watch','team','config','start','room_position'].includes(op))return false;
     if(op==='join'&&m.version!==2)return false;
     if(['create','join','watch'].includes(op)){
       if(m.version!==2)return err(p,'Atualize o jogo para usar salas.');
@@ -69,12 +76,21 @@ module.exports = function makeRoomLobby({players,emit,eligible,now,launch,isRunn
         room={id:nextId++,name:m.name.replace(/[\x00-\x1f\x7f]/g,'').trim().slice(0,24)||'Sala de '+name(id),host:id,size:m.size,duration:m.duration,salt,hash:password?digest(password,salt):null,members:new Map(),watchers:new Set(),match:null};
         rooms.set(room.id,room);
       } else if(room.match||counts(room)[m.team]>=room.size)return err(p,'Sala em jogo ou time cheio.');
-      unwatch(id);room.members.set(id,{team:m.team});membership.set(id,room.id);onQueue(p,true);publish();return true;
+      const choice=pick(room,m.team,id);if(!choice)return err(p,'Não há posições livres neste time.');
+      unwatch(id);room.members.set(id,choice);membership.set(id,room.id);onQueue(p,true);publish();return true;
     }
     if(!r||r.match)return err(p,'Você precisa estar em uma sala de espera.');
     if(op==='team'){
       if(![0,1].includes(m.team)|| (r.members.get(id).team!==m.team&&counts(r)[m.team]>=r.size))return err(p,'Time indisponível.');
-      r.members.get(id).team=m.team;publish();return true;
+      if(r.members.get(id).team===m.team)return true;
+      const choice=pick(r,m.team,id);if(!choice)return err(p,'Não há posições livres neste time.');
+      r.members.set(id,choice);publish();return true;
+    }
+    if(op==='room_position'){
+      if(m.version!==2||typeof m.position!=='string'||!Number.isInteger(m.slot))return err(p,'Posição inválida.');
+      const choice=pick(r,r.members.get(id).team,id,m.position,m.slot);
+      if(!choice)return err(p,'Essa posição já está ocupada ou não existe.');
+      r.members.set(id,choice);publish();return true;
     }
     if(r.host!==id)return err(p,'Somente o anfitrião pode alterar ou iniciar a sala.');
     if(op==='config'){

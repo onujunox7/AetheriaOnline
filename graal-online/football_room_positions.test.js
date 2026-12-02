@@ -1,0 +1,30 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),make=require('./football');
+test('room positions are authoritative, unique per team, broadcast and preserved at kickoff',()=>{
+ let now=10000;const players=new Map(),packets=new Map();
+ for(let id=1;id<=5;id++){players.set(id,{id,nm:'P'+id,ws:{id,readyState:1},ok:true,x:100,y:100,hp:100,hm:100});packets.set(id,[]);}
+ const api=make({players,send:(ws,p)=>packets.get(ws.id).push(p),authorized:()=>true,viewPlayer:p=>({id:p.id,nm:p.nm}),now:()=>now});
+ const send=(id,op,fields={})=>api.handle(players.get(id),{version:2,op,...fields});
+ const last=(id,op)=>packets.get(id).filter(p=>p.op===op).at(-1);
+ const role=(id,member)=>last(id,'lobby').room.lineups.flat().find(p=>p.id===member);
+ send(1,'create',{name:'Football',size:3,duration:120,team:0});const room=last(1,'lobby').room.id;
+ send(2,'join',{room,team:0});send(3,'join',{room,team:1});
+ assert.equal(last(3,'lobby').room.positionSelection,true);
+ assert.equal(role(3,1).position,'attacker');
+ send(1,'room_position',{position:'keeper',slot:0});
+ assert.equal(role(3,1).position,'keeper');
+ send(2,'room_position',{position:'keeper',slot:0});
+ assert.match(last(2,'error').message,/ocupada/);
+ assert.equal(role(2,2).position,'midfielder');
+ send(2,'room_position',{position:'attacker',slot:1});
+ send(3,'room_position',{position:'keeper',slot:0});
+ assert.equal(role(1,3).position,'keeper');
+ assert.equal(role(1,2).positionSlot,1);
+ send(2,'room_position',{position:'keeper',slot:8});assert.equal(role(2,2).positionSlot,1);
+ send(4,'room_position',{position:'keeper',slot:0});assert.ok(last(4,'error'));
+ send(2,'team',{team:1});assert.equal(role(1,2).position,'attacker');
+ send(2,'team',{team:0});send(2,'room_position',{position:'attacker',slot:1});
+ send(1,'start');now+=3200;api.tick();
+ const state=last(1,'state');assert.equal(state.players.find(p=>p.id===1).position,'keeper');assert.equal(state.players.find(p=>p.id===2).slot,1);assert.equal(state.players.find(p=>p.id===3).position,'keeper');
+ send(1,'room_position',{position:'attacker',slot:0});assert.ok(last(1,'error'));
+});

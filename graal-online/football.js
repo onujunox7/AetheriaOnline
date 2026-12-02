@@ -42,9 +42,9 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
   const emit = (p, data) => { if (p && p.ws.readyState === 1) send(p.ws, { t: 'football', ...data }); };
   const error = (p, message) => emit(p, { op: 'error', message });
   const lobby = require('./match-room-lobby')({players,emit,eligible,now,legacyBusy:p=>queue.has(p.id)||members.has(p.id),
+    positions:[['attacker',0],['midfielder',0],['keeper',0],['attacker',1],['midfielder',1]],
     isRunning:match=>matches.has(match.id),launch:(choices,duration)=>{
-      const assigned=[0,0], roles=[['attacker',0],['midfielder',0],['keeper',0],['attacker',1],['midfielder',1]];
-      const entries=new Map(choices.map(([id,m])=>{const [position,slot]=roles[assigned[m.team]++];return [id,{team:m.team,position,slot}];}));
+      const entries=new Map(choices.map(([id,m])=>[id,{team:m.team,position:m.position,slot:m.positionSlot}]));
       return start([...entries.keys()],entries,duration);
     }});
 
