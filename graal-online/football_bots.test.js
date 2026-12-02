@@ -47,3 +47,30 @@ for(const size of [2,3,4,5])for(const position of ['attacker','keeper'])test('bo
  }
  assert.ok(playing>200,'exercises live bot play');
 });
+
+test('human tackle assistance wins nearby bot possession without distant steals',()=>{
+ let t=10000,state;const p={id:1,nm:'Host',ok:true,hp:100,x:100,y:100,ws:{readyState:1}},players=new Map([[1,p]]);
+ const game=make({players,send:(_,m)=>{if(m.op==='state')state=m;},authorized:()=>true,viewPlayer:p=>({id:p.id}),now:()=>t});
+ const send=(op,fields={})=>game.handle(p,{version:2,op,...fields});
+ send('create',{name:'Training',size:5,duration:120,team:0,bots:true});send('start');
+ let assisted=0;
+ for(let i=0;i<2000;i++){
+   const previous=state;
+   if(state?.phase==='playing'){
+     const self=state.players.find(e=>e.id===1);
+     let dx=state.ball.x-self.x,dy=state.ball.y-self.y,len=Math.hypot(dx,dy)||1;
+     if(state.owner===1){dx=1;dy=0;len=1;if(i%7===0)send('kick',{dx:1,dy:0});}
+     send('move',{dx:dx/len,dy:dy/len});
+   }
+   t+=50;game.tick();
+   if(state?.phase==='playing'&&previous?.owner>1&&state.owner===1){
+     const bot=state.players.find(e=>e.id===previous.owner),self=state.players.find(e=>e.id===1);
+     if(bot?.team===1){
+       const distance=Math.hypot(bot.x-self.x,bot.y-self.y);
+       assert.ok(distance<=17+6.25,'no remote tackles; allow one substep of subsequent motion');
+       if(distance>12.15)assisted++;
+     }
+   }
+ }
+ assert.ok(assisted>0,'actual tackles beyond the former body collision limit');
+});

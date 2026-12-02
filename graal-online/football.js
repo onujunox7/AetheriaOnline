@@ -16,6 +16,8 @@ const AREA_DEPTH = 56;
 const BODY = 6;            // raio do corpo do jogador
 const CONTROL_DISTANCE = BODY + RADIUS + 1;
 const CONTROL_PROTECT_MS = 200; // prevent multiple steals during the same contact // bola protegida permanece aos pés
+const HUMAN_BOT_TACKLE_BODY = BODY*2+5; // small assisted reach, only against bots
+const HUMAN_BOT_TACKLE_BALL = BODY+RADIUS+6;
 const POST = 2;            // raio da trave
 const REACH = 22;          // alcance máximo do chute
 const KICK_MIN = 260;      // chute de longe
@@ -524,9 +526,11 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
         const a = points[i];
         const b = points[j];
         const distance = Math.hypot(a.x - b.x, a.y - b.y);
-        if (distance > BODY * 2 + 0.15) continue;
+        if (distance > HUMAN_BOT_TACKLE_BODY) continue;
         const key = [a.body.id, b.body.id].sort((x, y) => x - y).join(':');
-        if(previous.has(key)){touching.add(key);continue;}
+        const locked = previous.has(key);
+        // Preserve the contact lock until players actually separate.
+        if(locked && distance <= BODY*2+0.5)touching.add(key);
         if (!match.control || now() < match.control.protectedUntil) continue;
         let challenger = null;
         if (a.body.id === match.control.id) challenger = b;
@@ -534,8 +538,18 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
         if(challenger){
           const carrier=challenger===a?b:a;
           if(challenger.body.team===carrier.body.team)continue;
-          if(Math.hypot(match.ball.x-challenger.x,match.ball.y-challenger.y)>BODY+RADIUS+2)continue;
-          if(!candidate||distance<candidate.distance)candidate={...challenger,distance,key};
+          const bx=match.ball.x-challenger.x,by=match.ball.y-challenger.y;
+          const ballDistance=Math.hypot(bx,by);
+          const bodyContact=distance<=BODY*2+0.15 && ballDistance<=BODY+RADIUS+2;
+          const humanVsBot=!challenger.body.bot && carrier.body.bot;
+          // A human pressing toward the ball can tackle a bot just before body
+          // collision stops their movement. Use requested input, not velocity.
+          const intent=Math.hypot(challenger.body.intentX,challenger.body.intentY);
+          const toward=ballDistance<0.01?1:(bx*challenger.body.intentX+by*challenger.body.intentY)/Math.max(0.001,ballDistance*intent);
+          const assisted=humanVsBot && intent>=0.15 && toward>=0.25 &&
+            distance<=HUMAN_BOT_TACKLE_BODY && ballDistance<=HUMAN_BOT_TACKLE_BALL;
+          if(!assisted && (locked || !bodyContact))continue;
+          if(!candidate||ballDistance<candidate.ballDistance)candidate={...challenger,distance,ballDistance,key};
         }
       }
     }
@@ -813,7 +827,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       entry.an = (dx || dy ? 'Run_' : 'Idle_') + (entry.facing || (entry.team === 0 ? 'Right' : 'Left'));
       if(p)p.an=entry.an;
       // Velocidade real (já limitada pelas bordas) para a colisão com a bola.
-      motion.push({ id: entry.id, keeper: entry.position === 'keeper', team: entry.team, x0, y0, x1: entry.x, y1: entry.y, facing: input ? input.facing : null,
+      motion.push({ id: entry.id, bot:!!entry.bot,intentX:dx,intentY:dy, keeper: entry.position === 'keeper', team: entry.team, x0, y0, x1: entry.x, y1: entry.y, facing: input ? input.facing : null,
         vx: (entry.x - x0) * 1000 / STEP, vy: (entry.y - y0) * 1000 / STEP });
     }
     stepBall(match, motion);
