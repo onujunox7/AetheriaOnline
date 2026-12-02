@@ -34,6 +34,8 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
   const members = new Map();
   const rates = new Map();
   let nextId = 1;
+  let nextBot = 8000000000000000;
+  const roles = [["attacker",0],["midfielder",0],["keeper",0],["attacker",1],["midfielder",1]];
   let queueUntil = 0;
 
   const live = p => !!p && players.get(p.id) === p && p.ws.readyState === 1 && authorized(p);
@@ -42,10 +44,10 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
   const emit = (p, data) => { if (p && p.ws.readyState === 1) send(p.ws, { t: 'football', ...data }); };
   const error = (p, message) => emit(p, { op: 'error', message });
   const lobby = require('./match-room-lobby')({players,emit,eligible,now,legacyBusy:p=>queue.has(p.id)||members.has(p.id),
-    positions:[['attacker',0],['midfielder',0],['keeper',0],['attacker',1],['midfielder',1]],
-    isRunning:match=>matches.has(match.id),launch:(choices,duration)=>{
+    positions:roles,allowBots:true,
+    isRunning:match=>matches.has(match.id),launch:(choices,duration,room)=>{
       const entries=new Map(choices.map(([id,m])=>[id,{team:m.team,position:m.position,slot:m.positionSlot}]));
-      return start([...entries.keys()],entries,duration);
+      return start([...entries.keys()],entries,duration,room.bots?room.size:0);
     }});
 
 
@@ -75,9 +77,11 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
   }
 
   function roster(match) {
-    return [...match.entries.values()].filter(entry => players.has(entry.id)).map(entry => {
+    const owner=[...match.entries.values()].find(e=>!e.bot&&players.has(e.id));
+    return [...match.entries.values()].filter(entry => entry.bot||players.has(entry.id)).map(entry => {
       const p = players.get(entry.id);
-      return { ...viewPlayer(p), x: entry.x, y: entry.y, team: entry.team, position: entry.position, slot: entry.slot, ack: entry.ack, keeper: entry.position === 'keeper' };
+      const appearance=entry.bot ? (owner?viewPlayer(players.get(owner.id)):{}) : viewPlayer(p);
+      return { ...appearance, ...(entry.bot?{id:entry.id,nm:entry.nm,an:entry.an,bot:1,mt:0,cy:0,in:0,il:null}:{}), x: entry.x, y: entry.y, team: entry.team, position: entry.position, slot: entry.slot, ack: entry.ack, keeper: entry.position === 'keeper' };
     });
   }
 
@@ -139,8 +143,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       keeper.x = Math.max(limits.x + 8, Math.min(limits.x + limits.w - 8, keeper.x));
       keeper.y = Math.max(limits.y + 8, Math.min(limits.y + limits.h - 8, keeper.y));
       const player = players.get(body.id);
-      player.x = keeper.x;
-      player.y = keeper.y;
+      if(player){player.x = keeper.x;player.y = keeper.y;}
       match.holder = body.id;
       match.hold++;
       match.control = null;
@@ -175,14 +178,13 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       entry.sequenced = false;
       entry.pendingKick = null;
       const p = players.get(entry.id);
-      p.x = entry.x;
-      p.y = entry.y;
-      p.an = entry.team === 0 ? 'Idle_Right' : 'Idle_Left';
+      entry.an = entry.team === 0 ? 'Idle_Right' : 'Idle_Left';
+      if(p){p.x = entry.x;p.y = entry.y;p.an = entry.an;}
     }
     match.ball = { x: FIELD.x + FIELD.w / 2, y: FIELD.y + FIELD.h / 2, vx: 0, vy: 0 };
   }
 
-  function start(ids, choices = queue, duration = DURATION) {
+  function start(ids, choices = queue, duration = DURATION, botSize=0) {
     const match = {
       id: 'football-' + nextId++, entries: new Map(), score: [0, 0],
       phase: 'kickoff', until: now() + 3000, ends: 0, stepped: now(), sent: 0, duration
@@ -198,6 +200,17 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       p.football = match.id;
       p.in = 0;
       p.il = null;
+    }
+    if(botSize){
+      let serial=0;
+      for(const team of [0,1]){
+        const own=[...match.entries.values()].filter(e=>e.team===team);
+        const available=roles.filter(([position,slot])=>!own.some(e=>e.position===position&&e.slot===slot));
+        for(let i=own.length;i<botSize;i++){
+          const [position,slot]=available.shift();const id=nextBot++;
+          match.entries.set(id,{id,bot:true,nm:"Bot "+(++serial),team,position,slot,kickAt:-Infinity});
+        }
+      }
     }
     matches.set(match.id, match);
     reset(match);
@@ -246,7 +259,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     const match = members.get(id);
     if (!match) { emit(p, queuePacket(id)); return; }
     returnPlayer(match, match.entries.get(id), reason);
-    if (!match.entries.size) { matches.delete(match.id); return; }
+    if (![...match.entries.values()].some(e=>!e.bot)) { matches.delete(match.id); return; }
     const teams = [0, 0];
     for (const entry of match.entries.values()) teams[entry.team]++;
     if (!teams[0] || !teams[1]) finish(match, 'forfeit', teams[0] ? 0 : 1);
@@ -583,14 +596,46 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     }
   }
 
+  function botInput(match,entry){
+    const ball=match.ball, direction=entry.team===0?1:-1, mid=FIELD.y+FIELD.h/2;
+    const goalX=direction===1?FIELD.x+FIELD.w+12:FIELD.x-12;
+    const owner=match.entries.get(match.holder||match.control?.id);
+    const dist=Math.hypot(ball.x-entry.x,ball.y-entry.y);
+    if(match.holder===entry.id){
+      if(now()-entry.kickAt>650)kick({id:entry.id},match,{dx:direction,dy:0,hold:match.hold,match:match.id,round:match.round});
+      return {dx:0,dy:0};
+    }
+    let tx=ball.x,ty=ball.y;
+    if(entry.position==='keeper'&&owner?.id!==entry.id){
+      const area=keeperArea(entry.team);
+      tx=area.x+area.w/2;ty=Math.max(area.y+10,Math.min(area.y+area.h-10,ball.y));
+      if(insideArea(entry.team,ball.x,ball.y)&&!match.holder){tx=ball.x;ty=ball.y;}
+    }else if(owner?.id===entry.id){
+      tx=goalX;ty=mid;
+    }else{
+      const teammates=[...match.entries.values()].filter(e=>e.team===entry.team&&e.position!=='keeper');
+      const nearest=teammates.reduce((best,e)=>!best||Math.hypot(e.x-ball.x,e.y-ball.y)<Math.hypot(best.x-ball.x,best.y-ball.y)?e:best,null);
+      if(owner?.team===entry.team||nearest?.id!==entry.id){
+        tx=Math.max(FIELD.x+16,Math.min(FIELD.x+FIELD.w-16,ball.x+direction*(entry.position==='midfielder'?-65:55)));
+        ty=Math.max(FIELD.y+16,Math.min(FIELD.y+FIELD.h-16,mid+(entry.slot===0?-1:1)*(entry.position==='midfielder'?95:65)));
+      }
+    }
+    if(!match.holder&&(!owner||owner.id===entry.id)&&dist<=REACH&&(Math.abs(goalX-entry.x)<180||entry.position==='keeper')){
+      const dx=goalX-entry.x,dy=mid-entry.y,len=Math.hypot(dx,dy)||1;
+      kick({id:entry.id},match,{dx:dx/len,dy:dy/len});
+    }
+    const dx=tx-entry.x,dy=ty-entry.y,len=Math.hypot(dx,dy);
+    return len<4?{dx:0,dy:0}:{dx:dx/len*0.88,dy:dy/len*0.88};
+  }
   function step(match) {
     const motion = [];
     for (const entry of match.entries.values()) {
       const p = players.get(entry.id);
       const input = entry.sequenced ? entry.inputs.shift() : null;
       const fresh = !entry.sequenced && now() - entry.inputAt <= 250;
-      const dx = input ? input.dx : (fresh ? entry.dx : 0);
-      const dy = input ? input.dy : (fresh ? entry.dy : 0);
+      const ai=entry.bot?botInput(match,entry):null;
+      const dx = ai?ai.dx:input ? input.dx : (fresh ? entry.dx : 0);
+      const dy = ai?ai.dy:input ? input.dy : (fresh ? entry.dy : 0);
       if (input) entry.ack = input.seq;
       const x0 = entry.x;
       const y0 = entry.y;
@@ -598,15 +643,14 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       const speed = match.holder === entry.id || (match.control && match.control.id === entry.id) ? CONTROL_SPEED : SPEED;
       const targetX=Math.max(limits.x + 8, Math.min(limits.x + limits.w - 8, entry.x + dx * speed * STEP / 1000));
       const targetY=Math.max(limits.y + 8, Math.min(limits.y + limits.h - 8, entry.y + dy * speed * STEP / 1000));
-      if(!blocksMove(p,{x:entry.x,y:entry.y},{x:targetX,y:entry.y}))entry.x=targetX;
-      if(!blocksMove(p,{x:entry.x,y:entry.y},{x:entry.x,y:targetY}))entry.y=targetY;
-      p.x = entry.x;
-      p.y = entry.y;
-      p.uT = now();
+      if(entry.bot||!blocksMove(p,{x:entry.x,y:entry.y},{x:targetX,y:entry.y}))entry.x=targetX;
+      if(entry.bot||!blocksMove(p,{x:entry.x,y:entry.y},{x:entry.x,y:targetY}))entry.y=targetY;
+      if(p){p.x = entry.x;p.y = entry.y;p.uT = now();}
       if (dx || dy) {
         entry.facing = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'Right' : 'Left') : (dy > 0 ? 'Down' : 'Up');
       }
-      p.an = (dx || dy ? 'Run_' : 'Idle_') + (entry.facing || (entry.team === 0 ? 'Right' : 'Left'));
+      entry.an = (dx || dy ? 'Run_' : 'Idle_') + (entry.facing || (entry.team === 0 ? 'Right' : 'Left'));
+      if(p)p.an=entry.an;
       // Velocidade real (já limitada pelas bordas) para a colisão com a bola.
       motion.push({ id: entry.id, keeper: entry.position === 'keeper', team: entry.team, x0, y0, x1: entry.x, y1: entry.y, facing: input ? input.facing : null,
         vx: (entry.x - x0) * 1000 / STEP, vy: (entry.y - y0) * 1000 / STEP });
@@ -635,7 +679,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     for (const match of matches.values()) {
       for (const entry of [...match.entries.values()]) {
         const p = players.get(entry.id);
-        if (!live(p) || p.hid) leave(entry.id, 'disconnect');
+        if (!entry.bot&&(!live(p) || p.hid)) leave(entry.id, 'disconnect');
       }
       if (!matches.has(match.id)) continue;
       if (match.phase === 'finished') {

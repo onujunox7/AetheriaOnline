@@ -34,7 +34,7 @@ test('Godot native room creation, host start and leave through production footba
   let output='';child.stdout.on('data',b=>output+=b);child.stderr.on('data',b=>output+=b);
   const timeout=setTimeout(()=>child.kill(),38000);
   const [code]=await once(child,'exit');clearTimeout(timeout);
-  assert.equal(code,0,output);assert.match(output,/OTHER_ROOMS_NETWORK checks=17 failures=0/);assert.doesNotMatch(output,/SCRIPT ERROR|Parse Error/);
+  assert.equal(code,0,output);assert.match(output,/OTHER_ROOMS_NETWORK checks=23 failures=0/);assert.doesNotMatch(output,/SCRIPT ERROR|Parse Error/);
   console.log(output.match(/OTHER_ROOMS_NETWORK[^\r\n]+/)[0]);
  }finally{
   clearInterval(timer);if(child&&child.exitCode===null)child.kill();

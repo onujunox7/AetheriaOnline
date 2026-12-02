@@ -1,7 +1,7 @@
 'use strict';
 const { randomBytes, createHmac, timingSafeEqual } = require('node:crypto');
 const SIZES = [1,2,3,4,5], DURATIONS = [120,180,240,300,420,600], LIMIT = 12;
-module.exports = function makeRoomLobby({players,emit,eligible,now,launch,isRunning,legacyBusy,onQueue=()=>{},positions=null}) {
+module.exports = function makeRoomLobby({players,emit,eligible,now,launch,isRunning,legacyBusy,onQueue=()=>{},positions=null,allowBots=false}) {
   const rooms = new Map(), membership = new Map(), watching = new Map(), subscribers = new Map(), attempts = new Map();
   let nextId = 1, lastPublish = -Infinity;
   const err=(p,message)=>{emit(p,{op:'error',message});return true;};
@@ -21,7 +21,7 @@ module.exports = function makeRoomLobby({players,emit,eligible,now,launch,isRunn
   }
   function summary(r){
     return {id:r.id,name:r.name,host:r.host,hostName:name(r.host),size:r.size,duration:r.duration,
-      players:r.members.size,max:r.size*2,spectators:r.watchers.size,status:r.match?(r.match.phase==='finished'?'finished':'playing'):'waiting',lock:!!r.hash,bots:false};
+      players:r.members.size,max:r.size*2,spectators:r.watchers.size,status:r.match?(r.match.phase==='finished'?'finished':'playing'):'waiting',lock:!!r.hash,bots:!!r.bots};
   }
   function pick(r,team,id,position,slot){
     if(!positions)return {team};
@@ -31,7 +31,7 @@ module.exports = function makeRoomLobby({players,emit,eligible,now,launch,isRunn
   }
   function detail(r,id){
     const lineups=[[],[]]; for(const [pid,m] of r.members)lineups[m.team].push({id:pid,nm:name(pid),slot:lineups[m.team].length,host:r.host===pid,...(positions?{position:m.position,positionSlot:m.positionSlot}:{})});
-    return {...summary(r),lineups,team:r.members.get(id)?.team??-1,isHost:r.host===id,invites:true,canStart:!r.match&&r.host===id&&counts(r).every(Boolean),...(positions?{positionSelection:true}:{})};
+    return {...summary(r),lineups,team:r.members.get(id)?.team??-1,isHost:r.host===id,invites:true,canStart:!r.match&&r.host===id&&(r.bots||counts(r).every(Boolean)),...(positions?{positionSelection:true}:{})};
   }
   function sendLobby(p){
     if(!p)return;
@@ -76,7 +76,7 @@ module.exports = function makeRoomLobby({players,emit,eligible,now,launch,isRunn
       if(op==='create'){
         if(rooms.size>=LIMIT||!SIZES.includes(m.size)||!DURATIONS.includes(m.duration)||!validPassword(m.password??'')||typeof m.name!=='string')return err(p,'Configuração de sala inválida ou limite atingido.');
         const salt=randomBytes(16),password=m.password||'';
-        room={id:nextId++,name:m.name.replace(/[\x00-\x1f\x7f]/g,'').trim().slice(0,24)||'Sala de '+name(id),host:id,size:m.size,duration:m.duration,salt,hash:password?digest(password,salt):null,members:new Map(),watchers:new Set(),match:null};
+        room={id:nextId++,name:m.name.replace(/[\x00-\x1f\x7f]/g,'').trim().slice(0,24)||'Sala de '+name(id),host:id,size:m.size,duration:m.duration,bots:allowBots&&m.bots===true,salt,hash:password?digest(password,salt):null,members:new Map(),watchers:new Set(),match:null};
         rooms.set(room.id,room);
       } else if(room.match||counts(room)[m.team]>=room.size)return err(p,'Sala em jogo ou time cheio.');
       const choice=pick(room,m.team,id);if(!choice)return err(p,'Não há posições livres neste time.');
@@ -97,12 +97,14 @@ module.exports = function makeRoomLobby({players,emit,eligible,now,launch,isRunn
     }
     if(r.host!==id)return err(p,'Somente o anfitrião pode alterar ou iniciar a sala.');
     if(op==='config'){
-      if(!DURATIONS.includes(m.duration))return err(p,'Duração inválida.');
-      r.duration=m.duration;publish();return true;
+      if(m.duration!==undefined&&!DURATIONS.includes(m.duration))return err(p,'Duração inválida.');
+      if(m.duration!==undefined)r.duration=m.duration;
+      if(allowBots&&typeof m.bots==='boolean')r.bots=m.bots;
+      publish();return true;
     }
     for(const pid of r.members.keys())if(!eligible(players.get(pid)))return err(p,'Um jogador não está disponível.');
-    if(!counts(r).every(Boolean))return err(p,'É necessário pelo menos um jogador em cada time.');
-    r.match=launch([...r.members],r.duration*1000);
+    if(!r.bots&&!counts(r).every(Boolean))return err(p,'É necessário pelo menos um jogador em cada time.');
+    r.match=launch([...r.members],r.duration*1000,r);
     if(!r.match)return err(p,'Não foi possível iniciar a partida.');
     for(const pid of r.members.keys())onQueue(players.get(pid),false);
     publish();return true;
