@@ -802,6 +802,8 @@ const {CombatRewards}=require('./combat-rewards');
 const economy=new Economy(pgPool),rewardWorld=new RewardWorld(path.join(__dirname,'reward-data'));
 const {ZeldaHarvest,playerInside:inZeldaHarvest}=require('./zelda-harvest');
 const zeldaHarvest=new ZeldaHarvest(path.join(__dirname,'reward-data','zelda-harvest.json'),economy);
+const {ZeldaMonsterRewards}=require('./zelda-monster-rewards');
+const zeldaMonsters=new ZeldaMonsterRewards(path.join(__dirname,'reward-data','zelda-monster-spawns.json'),economy);
 const {Guilds}=require('./guilds');
 const GUILD_CREATE_FEE=process.env.AETHERIA_GUILD_CREATE_FEE===undefined?1000:Number(process.env.AETHERIA_GUILD_CREATE_FEE);
 if(!Number.isSafeInteger(GUILD_CREATE_FEE)||GUILD_CREATE_FEE<0||GUILD_CREATE_FEE>1000000000)throw new Error('AETHERIA_GUILD_CREATE_FEE inválida');
@@ -851,7 +853,7 @@ async function economicRequest(p,m){
  const reply=result=>{if(!authorized())return;if(result.state&&!p.itemDrops&&Array.isArray(result.state.drops))result={...result,state:{...result.state,drops:result.state.drops.filter(d=>!d.k)}};if(wantsCompact)result=compactEconomyResult(result,knownLooks);sendTo(p.ws,{t:'eco',rid:m.rid,op:m.op,account,...result});};
  if(!authorized()||!p.economyClient||typeof m.rid!=='string'||!/^[a-f0-9]{32}$/.test(m.rid))return;
  const now=Date.now();if(now-(p.ecoWindow||0)>1000){p.ecoWindow=now;p.ecoCount=0;}if(++p.ecoCount>30){reply({ok:false,code:'busy'});return;}
- if(p.fishing&&['consume','hit','bush','chest','pickup','zelda_grass'].includes(m.op)){reply({ok:false,code:'busy'});return;}
+ if(p.fishing&&['consume','hit','bush','chest','pickup','zelda_grass','zelda_mob_hit'].includes(m.op)){reply({ok:false,code:'busy'});return;}
  if(p.spar&&['consume','buy','pickup'].includes(m.op)){reply({ok:false,code:'busy'});return;}
  if(p.ecoBusy){reply({ok:false,code:'busy'});return;}
  if(p.ctf&&!['sync','look_equip'].includes(m.op)){reply({ok:false,code:'busy'});return;}
@@ -868,6 +870,7 @@ async function economicRequest(p,m){
   else if(m.op==='buy')result=await economy.purchase(p,m,NP.a,authorized);
   else if(m.op==='equip')result=await economy.equip(p,m,authorized);
   else if(m.op==='hit')result=await combatRewards.hit(p,m,SP.add,authorized);
+  else if(m.op==='zelda_mob_hit'){zeldaMonsters.updateSpawns(SP.add,SP.rem);result=await zeldaMonsters.hit(p,m,authorized);if(!result.duplicate){for(const q of P.values())if(inZeldaHarvest(q))sendTo(q.ws,{t:'zm',a:[[result.sid,result.hp]]});}}
   else if(m.op==='consume')result=await economy.consume(p,m,authorized);
   else if(m.op==='zelda_grass'&&p.groundDrops){
    result=await zeldaHarvest.cut(p,m,authorized);
@@ -1013,6 +1016,12 @@ const ctf = require('./capture-flag')({players:P,send:sendTo,viewPlayer:p=>pstat
   eligible:p=>!football.has(p)&&!basketball.has(p)&&!SPAR_QUEUE.includes(p.id),
   authorized:p=>!!p.uh&&p.economyClient&&economicSession(p)&&!banOf(p.uh)&&!(KICKED.get(p.uh)>Date.now())});
 setInterval(()=>ctf.tick(),50).unref();
+const runeClashConfig=require('./rune-clash-config.json');
+const runeClashStore=new (require('./rune-clash-store').RuneClashStore)(pgPool,{season:runeClashConfig.progression.season});
+const runeClash = require('./rune-clash')({players:P,send:sendTo,progression:runeClashStore,
+  viewPlayer:p=>({id:p.id,nm:p.nm}), canEnterInterior:p=>!!p.in&&p.ix>=188416&&p.ix<189056&&p.iy>=81920&&p.iy<82400, eligible:p=>!football.has(p)&&!basketball.has(p)&&!ctf.has(p)&&!SPAR_QUEUE.includes(p.id)&&!p.bl,
+  authorized:p=>!!p.uh&&p.economyClient&&economicSession(p)&&!banOf(p.uh)&&!(KICKED.get(p.uh)>Date.now())});
+setInterval(()=>runeClash.tick(),50).unref();
 setInterval(() => parties.tick(), 1000).unref();
 setInterval(() => trades.tick(), 1000).unref();
 const dungeon = require('./dungeons')({ players: P, send: sendTo, getCombatState: p => economy.peek(p.acc),
@@ -1266,7 +1275,7 @@ wss.on('connection', (ws, req) => {
   const p = { id, ws, x: 0, y: 0, nm: '?', an: 'Idle_Down', al: 1, b: 0, h: 0, s: 0, sw: 0, ok: 0, bs: null, hs: null, c: null, e: null, lastChat: 0, bT: 0, bN: 0, svT: 0, acc: null,
     role: 0, uh: null, muted: 0, authFails: 0, cmdT: 0, spT: 0 };
   P.set(id, p);
-  sendTo(ws, { t: 'id', id, v: 3, economy: 1, ground_drops: 1, item_drops: 1, zelda_harvest: 1, fishing: 1, ctf:1, fishing_range:fishing.maxCastDistance });
+  sendTo(ws, { t: 'id', id, v: 3, economy: 1, ground_drops: 1, item_drops: 1, zelda_harvest: 1, zelda_monsters: 1, fishing: 1, ctf:1, rune_clash:1, fishing_range:fishing.maxCastDistance });
   if (HOST) sendTo(ws, { t: 'host', v: 0 }); // já existe anfitrião: este cliente só copia os monstros
   sendTo(ws, spAll()); // spawns de monstros (iguais para todos)
   sendTo(ws, npAll()); // NPCs vendedores (iguais para todos)
@@ -1291,7 +1300,7 @@ wss.on('connection', (ws, req) => {
 
   { // mesmo aparelho (cookie ggid) já online com OUTRA identidade (ex.: acabou de sair da conta Discord): remove o antigo na hora, sem esperar o fechamento do socket
     const dev = guestOf(req);
-    if (dev) { p.dev = dev; for (const o of [...P.values()]) if (o !== p && o.dev === dev) { sendTo(o.ws, { t: 'dup' }); setTimeout(() => { try { o.ws.close() } catch (e) { } }, 100); football.disconnect(o.id); basketball.disconnect(o.id); ctf.disconnect(o.id); parties.disconnect(o.id); P.delete(o.id); others(o.id, { t: 'l', id: o.id }) } }
+    if (dev) { p.dev = dev; for (const o of [...P.values()]) if (o !== p && o.dev === dev) { sendTo(o.ws, { t: 'dup' }); setTimeout(() => { try { o.ws.close() } catch (e) { } }, 100); football.disconnect(o.id); basketball.disconnect(o.id); ctf.disconnect(o.id); runeClash.disconnect(o.id); parties.disconnect(o.id); P.delete(o.id); others(o.id, { t: 'l', id: o.id }) } }
   }
   { // conectou com a sessão do Discord: a identidade (bans/admins) passa a ser a conta, e o progresso vem do servidor
     const sid = sessionOf(req);
@@ -1321,7 +1330,9 @@ wss.on('connection', (ws, req) => {
   ws.on('message', d => {
     let m; try { m = JSON.parse(d) } catch (e) { return }
     if (!m || typeof m !== 'object') return;
+    if(m.t==='zm'){if(d.length<=128&&inZeldaHarvest(p)&&Date.now()-(p.zmSyncAt||0)>1000){p.zmSyncAt=Date.now();zeldaMonsters.updateSpawns(SP.add,SP.rem);sendTo(ws,{t:'zm',a:zeldaMonsters.snapshot()});}return;}
     if(m.t==='zh'){if(d.length<=128&&inZeldaHarvest(p)&&Date.now()-(p.zhSyncAt||0)>1000){p.zhSyncAt=Date.now();sendTo(ws,{t:'zh',snapshot:1,a:zeldaHarvest.snapshot()});}return;}
+    if(typeof runeClash !== 'undefined' && String(p.ctf||'').startsWith('rc-') && !['rc','lag','chat','ch','pm','fr','hi','auth','sv','ping','eco'].includes(m.t))return;
     if(m.t==='fish'){if(p.ctf||p.ctfQueued)return;if(d.length<=512)fishing.handle(p,m);return;}
     if(m.t==='guild'){guildRequest(p,m).catch(()=>{});return;}
     if(m.t==='terr'){if(d.length<=256)territories.handle(p,m);return;}
@@ -1346,7 +1357,7 @@ wss.on('connection', (ws, req) => {
       // Feature negotiation applies to signed accounts too; only guest identity needs hashing.
       if(p.uh)return;
       p.uh=sha(m.uid);
-      for (const o of P.values()) if (o !== p && o.uh === p.uh && !o.acc) { sendTo(o.ws, { t: 'dup' }); setTimeout(() => { try { o.ws.close() } catch (e) { } }, 100); football.disconnect(o.id); basketball.disconnect(o.id); ctf.disconnect(o.id); parties.disconnect(o.id); P.delete(o.id); others(o.id, { t: 'l', id: o.id }) } // mesmo navegador já online como visitante: remove o antigo
+      for (const o of P.values()) if (o !== p && o.uh === p.uh && !o.acc) { sendTo(o.ws, { t: 'dup' }); setTimeout(() => { try { o.ws.close() } catch (e) { } }, 100); football.disconnect(o.id); basketball.disconnect(o.id); ctf.disconnect(o.id); runeClash.disconnect(o.id); parties.disconnect(o.id); P.delete(o.id); others(o.id, { t: 'l', id: o.id }) } // mesmo navegador já online como visitante: remove o antigo
       const bn = banOf(p.uh); if (bn) { sendTo(ws, { t: 'kick', r: banMsg(bn) }); setTimeout(() => ws.close(), 100); return }
       const ku = KICKED.get(p.uh);
       if (ku && ku > Date.now()) { sendTo(ws, { t: 'kick', r: 'Você foi expulso do servidor. Volte em ' + fmtDur(ku - Date.now()) + '.' }); setTimeout(() => ws.close(), 100); return }
@@ -1375,6 +1386,11 @@ wss.on('connection', (ws, req) => {
     }
     if (m.t === 'fr') { friends.handle(p, m); return }
     if (m.t === 'pm') { friends.pm(p, m); return }
+    if (m.t === 'rc') { if (d.length <= 512) runeClash.handle(p,m); return }
+    // Shared instance flags protect existing world routes; block transitions out of Rune Clash.
+    if (typeof runeClash !== 'undefined' && runeClash.has(p) && ['ctf','football','basketball','spq','fish','dungeon','trade','binv'].includes(m.t)) {
+      sendTo(ws,{t:m.t,op:'error',message:'Saia do Rune Clash primeiro.'});return;
+    }
     if (m.t === 'ctf') { if (d.length <= 512) ctf.handle(p,m); return }
     if (m.t === 'football') {
       if(['join','create','watch','invite_reply'].includes(m.op)&&ctf.has(p)){sendTo(ws,{t:'football',op:'error',message:'Saia do roube-bandeira antes de entrar no futebol.'});return;}
@@ -1633,7 +1649,7 @@ wss.on('connection', (ws, req) => {
       wss.clients.forEach(c => { if (!local || c.pid === id || canHearLocal(p, P.get(c.pid))) sendTo(c, out) });
     }
   });
-  ws.on('close', () => { fishing.disconnect(id); football.disconnect(id); basketball.disconnect(id); ctf.disconnect(id); parties.disconnect(id); trades.disconnect(id); friends.disconnect(p); removeSparQueue(id); if (p.sparPending) cancelSparCountdown(p.sparPending); if (p.spar) finishSpar(p.spar, 0, 'disconnect'); if (p.svTm) clearTimeout(p.svTm); if (p.svD) { applySv(p, p.svD); p.svD = null } savePosOnLeave(p); if (p.acc && ACC[p.acc] && accDirty.has(String(p.acc))) saveACC(p.acc); /* saiu: grava a posição final no banco já, sem esperar o ciclo lento */ if (p.acc && ACTIVE_ACC.get(p.acc) === p) ACTIVE_ACC.delete(p.acc); { const g = p.gid, a = g && ACC[g]; if (a && !ACTIVE_ACC.has(g) && !accDirty.has(g) && !Object.keys(a.data || {}).length) delete ACC[g] } P.delete(id); others(id, { t: 'l', id }); if (id === HOST) electHost(); /* drops públicos persistem até coleta/expiração */ });
+  ws.on('close', () => { fishing.disconnect(id); football.disconnect(id); basketball.disconnect(id); ctf.disconnect(id); runeClash.disconnect(id); parties.disconnect(id); trades.disconnect(id); friends.disconnect(p); removeSparQueue(id); if (p.sparPending) cancelSparCountdown(p.sparPending); if (p.spar) finishSpar(p.spar, 0, 'disconnect'); if (p.svTm) clearTimeout(p.svTm); if (p.svD) { applySv(p, p.svD); p.svD = null } savePosOnLeave(p); if (p.acc && ACC[p.acc] && accDirty.has(String(p.acc))) saveACC(p.acc); /* saiu: grava a posição final no banco já, sem esperar o ciclo lento */ if (p.acc && ACTIVE_ACC.get(p.acc) === p) ACTIVE_ACC.delete(p.acc); { const g = p.gid, a = g && ACC[g]; if (a && !ACTIVE_ACC.has(g) && !accDirty.has(g) && !Object.keys(a.data || {}).length) delete ACC[g] } P.delete(id); others(id, { t: 'l', id }); if (id === HOST) electHost(); /* drops públicos persistem até coleta/expiração */ });
   ws.on('error', () => { });
 });
 
@@ -1661,7 +1677,7 @@ function balloonAloft(q) {
   return false;
 }
 function normAn(a) {
-  const m = /^(Idle|Run|Attack|Jump)_([0-3]|Up|Left|Down|Right)$/.exec(a);
+  const m = /^(Idle|Run|Attack|Jump|Dead)_([0-3]|Up|Left|Down|Right)$/.exec(a);
   if (!m) return 'Idle_Down';
   return m[1] + '_' + (/^[0-3]$/.test(m[2]) ? AN_DIR[+m[2]] : m[2]);
 }
@@ -1677,7 +1693,7 @@ setInterval(() => {
   }
 }, 500); // sincronização completa (limpeza de quem saiu); o movimento vai por 'pu', na hora
 
-Promise.all([initConfigDB().then(initHistoryDB), initAccountsDB(), initSpawnsDB(), initPfDB(), initNpcsDB(), initRolesDB(), privateMessages.init(), guilds.init()]).then(()=>territories.init()).then(()=>{console.log('Guildas e territórios prontos.');setInterval(()=>{try{territories.tick();}catch(e){console.error('[territorios] tick: '+e.message);}},1000).unref();}).then(()=>speakerStore.load()).then(data=>speakers.restore(data)).then(()=>televisionStore.load()).then(data=>televisions.restore(data)).then(()=>friendsStore.load()).then(data=>friends.restore(data)).then(()=>economy.init(ACC)).then(()=>combatRewards.init()).then(()=>economy.publicDrops()).then(drops=>{for(const drop of drops)DROPS.set(drop.id,drop);}).then(() => {
+Promise.all([initConfigDB().then(initHistoryDB), initAccountsDB(), initSpawnsDB(), initPfDB(), initNpcsDB(), initRolesDB(), privateMessages.init(), guilds.init()]).then(()=>territories.init()).then(()=>{console.log('Guildas e territórios prontos.');setInterval(()=>{try{territories.tick();}catch(e){console.error('[territorios] tick: '+e.message);}},1000).unref();}).then(()=>speakerStore.load()).then(data=>speakers.restore(data)).then(()=>televisionStore.load()).then(data=>televisions.restore(data)).then(()=>friendsStore.load()).then(data=>friends.restore(data)).then(()=>economy.init(ACC)).then(()=>combatRewards.init()).then(()=>zeldaMonsters.init()).then(()=>runeClashConfig.progression.enabled?runeClashStore.init():null).then(()=>economy.publicDrops()).then(drops=>{for(const drop of drops)DROPS.set(drop.id,drop);}).then(() => {
   srv.listen(PORT, () => {
     console.log('Graal Online em http://localhost:' + PORT);
     if (!ADMIN) console.log('AVISO: ADMIN_TOKEN não definido — só o localhost consegue salvar edições no servidor.');

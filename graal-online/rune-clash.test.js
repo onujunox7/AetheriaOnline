@@ -7,7 +7,7 @@ function fixture(count=6,overrides={}){
  let t=1000;const players=new Map(),inbox=new Map();let results=[];
  const config=structuredClone(CONFIG);Object.assign(config.queue,{afk_ms:1e9},overrides.queue||{}); // AFK desligado por padrao: os testes nao enviam movimento
  const send=(ws,m)=>ws.log.push(m);
- const rc=create({players,send,authorized:()=>true,now:()=>t,rng:()=>0.5,config,onResult:r=>results.push(r),identity:p=>p.acc});
+ const rc=create({players,send,authorized:()=>true,now:()=>t,rng:()=>0.5,config,onResult:r=>results.push(r),identity:p=>p.acc,canEnterInterior:overrides.canEnterInterior});
  const add=id=>{const p={id,acc:'acc'+id,nm:'P'+id,ok:true,x:500+id,y:700,hp:100,hm:100,an:'Idle_Down',mt:0,cy:0,ws:{readyState:1,log:[]}};players.set(id,p);return p;};
  for(let i=1;i<=count;i++)add(i);
  const f={t:()=>t,players,rc,results:()=>results,config,add,
@@ -28,8 +28,8 @@ test('fila: 6 jogadores formam 3v3, escolhem runas, contagem, jogo; isolamento e
  const m=f.match();assert.ok(m,'partida nao criada');assert.equal(m.phase,'pick');
  for(const team of [0,1])assert.equal([...m.entries.values()].filter(e=>e.team===team).length,3);
  for(let i=1;i<=6;i++){assert.match(f.players.get(i).ctf,/^rc-/);assert.equal(f.players.get(i).ctfQueued,false);}
- f.request(1,'pick',{rune:'glacius'});f.request(2,'pick',{rune:'umbra'});
- assert.equal(f.entry(1).rune,'glacius');assert.notEqual(f.entry(2).rune,'umbra','runa desativada nao pode ser escolhida');
+ f.request(1,'pick',{rune:'glacius'});f.request(2,'pick',{rune:'unknown'});
+ assert.equal(f.entry(1).rune,'glacius');assert.notEqual(f.entry(2).rune,'unknown','runa desativada nao pode ser escolhida');
  f.advance(12100);assert.equal(f.match().phase,'countdown');f.advance(3100);assert.equal(f.match().phase,'playing');
  for(const e of f.match().entries.values())assert.equal(e.hp,100);
  f.advance(300000);assert.equal(f.latest(1).phase,'finished');assert.equal(f.latest(1).winner,-1);
@@ -46,7 +46,7 @@ test('partida parcial so comeca apos espera maxima e com ao menos um por equipe;
 
 test('cancelar fila; modo desativado, tamanho invalido e ranqueada recusados; sem duplicar fila',()=>{
  const f=fixture(3);
- f.request(1,'join',{mode:'rune_battle'});assert.equal(f.latest(1,'error').code,'mode_disabled');
+ f.request(1,'join',{mode:'unknown'});assert.equal(f.latest(1,'error').code,'mode_disabled');
  f.request(1,'join',{mode:'collector',size:4});assert.equal(f.latest(1,'error').code,'bad_size');
  f.request(1,'join',{mode:'collector',size:3,ranked:true});assert.equal(f.latest(1,'error').code,'ranked_unavailable');
  f.request(1,'join',{mode:'collector',size:3});f.request(1,'join',{mode:'collector',size:3});assert.equal(f.rc.inspect().queue.size,1);
@@ -118,7 +118,7 @@ test('desconexao: jogador volta a ficar fora do modo, reconecta na janela e recu
 });
 
 test('AFK e removido; equipe sem jogadores perde por abandono',()=>{
- const f=fixture(2,{queue:{afk_ms:20000}});for(let i=1;i<=2;i++)f.request(i,'join',{mode:'collector',size:3});
+ const f=fixture(2,{queue:{afk_ms:20000,min_per_team:1}});for(let i=1;i<=2;i++)f.request(i,'join',{mode:'collector',size:3});
  f.advance(100);f.advance(f.config.queue.fill_wait_ms+100);f.advance(f.config.queue.pick_ms);f.advance(f.config.queue.countdown_ms+50);
  const m=f.match();assert.ok(m,'partida parcial nao criada');
  f.advance(21000);assert.equal(m.phase==='finished'||!f.match(),true,'AFK nao foi tratado');
@@ -130,4 +130,166 @@ test('duas partidas simultaneas ficam isoladas',()=>{
  assert.notEqual(f.players.get(1).ctf,f.players.get(12).ctf);
  for(const m of ms)for(const e of m.entries.values())assert.equal(f.players.get(e.pid).ctf,m.id);
  const ids=new Set([...ms[0].entries.keys()]);for(const k of ms[1].entries.keys())assert.ok(!ids.has(k));
+});
+
+test('quatro supremas: energia, recarga, tempestade, prisao, tornado e fortaleza',()=>{
+ for(const rune of ['ignis','glacius','zephyr','terra']){
+  const f=fixture(6);f.startMatch();const m=f.match(),a=f.entry(1),enemy=f.entry(2);
+  a.rune=rune;a.x=420;a.y=384;enemy.x=600;enemy.y=384;enemy.invUntil=0;
+  for(const e of m.entries.values())if(e!==a&&e!==enemy){e.x=e.team===0?100:1100;e.y=60;}
+  const cast=()=>f.request(1,'cast',{slot:'ultimate',ax:1,ay:0,energy:99999});
+  cast();assert.equal(m.zones.length+m.barriers.length,0,'sem energia nao pode usar suprema');
+  a.energy=100;cast();assert.equal(a.energy,0);assert.ok(a.cd.ultimate>f.t());
+  const count=m.zones.length+m.barriers.length;assert.ok(count>0,rune);
+  a.energy=100;cast();assert.equal(m.zones.length+m.barriers.length,count,'recarga ignorada');
+  if(rune==='terra'){assert.ok(m.barriers.length>=5);assert.ok(a.invUntil>f.t());}
+  else{
+   const zone=m.zones[0];enemy.x=zone.x-35;enemy.y=zone.y;
+   const oldDist=Math.hypot(enemy.x-zone.x,enemy.y-zone.y);
+   f.advance(550);assert.ok(enemy.hp<100,rune+' dano');
+   if(rune==='glacius')assert.ok(enemy.slowMul<=.15&&enemy.slowUntil>f.t());
+   if(rune==='zephyr')assert.ok(Math.hypot(enemy.x-zone.x,enemy.y-zone.y)<oldDist);
+  }
+  f.advance(6500);assert.equal(m.zones.length+m.barriers.length,0,'efeito nao expirou');
+ }
+});
+test('energia vem de dano efetivo/cristal; identidade interna nunca vai para resultados',()=>{
+ const f=fixture(6);f.startMatch();const m=f.match(),a=f.entry(1),e=f.entry(2);
+ a.x=400;a.y=384;e.x=450;e.y=384;e.hp=3;e.invUntil=0;a.rune='ignis';
+ f.request(1,'cast',{slot:'basic',ax:1,ay:0});f.advance(300);assert.equal(a.energy,3);
+ m.crystals.push({id:9999,x:a.x,y:a.y,n:2});f.advance(50);assert.equal(a.energy,19);
+ assert.equal(f.latest(1).you.uid,undefined);a.crystals=15;f.advance(15200);
+ const result=f.latest(1).results;assert.ok(result);assert.ok(result.players.every(p=>!('uid' in p)));
+});
+test('AFK: movimento zero nao prolonga a sessao',()=>{
+ const f=fixture(6,{queue:{afk_ms:20000}});f.startMatch();
+ for(let i=0;i<420;i++){const e=f.entry(1);if(!e)break;f.request(1,'move',{seq:i+1,dx:0,dy:0});f.advance(50);}
+ assert.equal(f.players.get(1).ctf,null);
+});
+function startMode(mode,size=3,arena='floresta-perdida'){
+ const f=fixture(size*2);f.config.modes[mode].arenas=[arena];
+ for(let i=1;i<=size*2;i++)f.request(i,'join',{mode,size});
+ f.advance(100);f.advance(f.config.queue.pick_ms);f.advance(f.config.queue.countdown_ms+50);
+ assert.equal(f.match()?.phase,'playing');return f;
+}
+test('5v5 requires ten players, six arenas have valid spawn points and open crystal spots',()=>{
+ const f=fixture(10);
+ for(let i=1;i<=6;i++)f.request(i,'join',{mode:'collector',size:5});
+ f.advance(20000);assert.equal(f.match(),undefined);
+ for(let i=7;i<=10;i++)f.request(i,'join',{mode:'collector',size:5});
+ assert.equal(f.match().entries.size,10);
+ for(const [id,a] of Object.entries(f.config.arenas)){
+  for(const p of [...a.spawns.flat(),...a.crystal_spots])assert.equal(create.isBlocked(id,p,f.config),false,id+' '+JSON.stringify(p));
+ }
+});
+test('Rune Battle counts eliminations and wins at target',()=>{
+ const f=startMode('rune_battle'),m=f.match(),a=f.entry(1),e=f.entry(2);
+ m.score[0]=24;a.x=400;a.y=384;e.x=450;e.y=384;e.hp=1;e.invUntil=0;
+ f.request(1,'cast',{slot:'basic',ax:1,ay:0});f.advance(500);
+ assert.equal(m.winner,0);assert.equal(m.phase,'finished');assert.equal(m.score[0],25);
+});
+test('Payload contest and delivery; Portal Control capture, score and relocation',()=>{
+ let f=startMode('payload'),m=f.match(),a=f.entry(1),e=f.entry(2),o=m.objective;
+ a.x=o.x;a.y=o.y;e.x=o.x;e.y=o.y;f.advance(1000);assert.equal(o.progress,0);
+ e.x=1100;e.y=50;f.advance(1000);assert.ok(o.progress>0);
+ for(const p of m.entries.values())if(p!==a){p.x=100;p.y=60;}o.progress=.999;a.x=m.arena.w/2+.999*(m.arena.w/2-110);a.y=o.y;o.x=a.x;
+ f.advance(100);assert.equal(m.winner,0);
+ f=startMode('portal_control');m=f.match();a=f.entry(1);o=m.objective;const p=o.portals[0];
+ a.x=p.x;a.y=p.y;f.advance(4000);assert.equal(p.owner,0);assert.ok(m.score[0]>0);
+ const oldY=p.y;f.advance(31000);assert.notEqual(p.y,oldY);
+ m.score[0]=150;f.advance(50);assert.equal(m.winner,0);
+});
+test('Guardian Clash energy pickup, guardian attack, win; Crown Clash possession and drop',()=>{
+ let f=startMode('guardian_clash'),m=f.match(),a=f.entry(1),o=m.objective;
+ f.advance(2500);const orb=o.orbs[0];assert.ok(orb);a.x=orb.x;a.y=orb.y;f.advance(50);
+ assert.ok(o.guardians[0].power>0);a.x=o.guardians[1].x;a.y=o.guardians[1].y;
+ o.guardians[1].hp=1;f.advance(500);assert.equal(m.winner,0);
+ f=startMode('crown_clash');m=f.match();a=f.entry(1);o=m.objective;
+ a.x=o.x;a.y=o.y;f.advance(1000);assert.equal(o.carrier,a.uid);assert.ok(m.score[0]>0);
+ assert.equal(f.latest(1).objective.carrier,a.pid);
+ f.request(1,'leave');assert.equal(o.carrier,null);
+ const teammate=f.entry(3);teammate.x=o.x;teammate.y=o.y;f.advance(600);assert.equal(o.carrier,teammate.uid);
+ m.score[0]=90;f.advance(50);assert.equal(m.winner,0);
+});
+test('Umbra clone absorbs enemy projectile; Lux heals allies and sanctuary grants protection',()=>{
+ const f=fixture(6);f.startMatch();const m=f.match(),a=f.entry(1),e=f.entry(2),ally=f.entry(3);
+ a.rune='umbra';a.x=400;a.y=384;e.x=510;e.y=384;e.invUntil=0;
+ f.request(1,'cast',{slot:'special',ax:1,ay:0});assert.equal(m.clones.length,1);
+ f.request(2,'cast',{slot:'basic',ax:-1,ay:0});f.advance(500);assert.equal(m.clones.length,0);assert.equal(a.hp,100);
+ a.rune='lux';a.cd.special=0;ally.x=420;ally.y=384;ally.hp=50;e.hp=60;
+ f.request(1,'cast',{slot:'special',ax:1,ay:0});assert.equal(ally.hp,75);assert.equal(e.hp,60);
+ a.energy=100;f.request(1,'cast',{slot:'ultimate',ax:1,ay:0});f.advance(550);assert.ok(ally.hp>75);assert.ok(ally.invUntil>f.t());assert.equal(e.hp,60);
+});
+test('private Rune Clash room: password, invite, full teams, spectator, no coins, host control',()=>{
+ const f=fixture(8),room=(id,op,extra={})=>f.request(id,op,{version:2,...extra});
+ room(1,'create',{name:'Teste',mode:'crown_clash',size:3,duration:180,team:0,password:'secret'});
+ const r=f.latest(1,'lobby').room;assert.ok(r.lock);assert.equal(r.mode,'crown_clash');
+ room(2,'join',{room:r.id,team:1,password:'wrong'});assert.equal(f.latest(2,'error').op,'error');
+ room(1,'invite',{name:'P2'});const inv=f.latest(2,'room_invite');assert.ok(inv);
+ room(2,'invite_reply',{token:inv.token,accept:true});assert.equal(f.latest(2,'lobby').room.id,r.id);
+ room(2,'start');assert.equal(f.match(),undefined);
+ room(1,'start');assert.equal(f.match(),undefined);
+ for(let i=3;i<=6;i++)room(i,'join',{room:r.id,team:i%2?0:1,password:'secret'});
+ room(7,'watch',{room:r.id,password:'secret'});assert.equal(f.latest(7,'lobby').watching,r.id);
+ room(1,'start');const m=f.match();assert.ok(m.private);assert.equal(m.mode,'crown_clash');assert.equal(m.duration,180000);assert.equal(m.entries.size,6);
+ f.advance(f.config.queue.pick_ms+f.config.queue.countdown_ms+300);
+ assert.equal(m.phase,'playing');assert.equal(f.latest(7,'watch').players.length,6);
+ assert.equal(f.players.get(7).ctf,undefined);
+ m.score[0]=90;f.advance(100);assert.equal(m.winner,0);
+ assert.ok(m.results.players.every(r=>r.coins===0&&!r.coins_persisted));
+ f.advance(9000);assert.equal(f.match(),undefined);assert.equal(f.players.get(1).ctf,null);
+});
+test('admin monitor and cancel enforce role and no rewards',()=>{
+ const f=fixture(6);f.startMatch();const m=f.match();
+ f.request(1,'admin_cancel',{match:m.id});assert.equal(f.latest(1,'error').code,'forbidden');assert.equal(m.phase,'playing');
+ f.players.get(1).role=1;f.request(1,'admin_get');assert.equal(f.latest(1,'admin').matches.length,1);
+ f.request(1,'admin_cancel',{match:m.id});assert.equal(m.phase,'finished');assert.equal(m.winner,-1);assert.ok(m.results.players.every(p=>p.coins===0));
+});
+test('ranked and casual queues separate when persistence explicitly available; abandonment no coins',()=>{
+ let t=1000;const players=new Map(),config=structuredClone(CONFIG);
+ config.ranked.enabled=true;config.queue.pick_ms=100;config.queue.countdown_ms=100;
+ const progression={ready:true,record:async()=>[]};
+ const rc=create({players,send:(ws,m)=>ws.log.push(m),authorized:()=>true,now:()=>t,config,progression});
+ for(let i=1;i<=12;i++)players.set(i,{id:i,acc:'rank-'+i,nm:'P'+i,hp:100,hm:100,x:500,y:500,ok:true,rcProfile:{rating:900+i*100,equipped:''},ws:{readyState:1,log:[]}});
+ for(let i=1;i<=12;i++)rc.handle(players.get(i),{op:'join',mode:'collector',size:3,ranked:i%2===0});
+ assert.equal(rc.inspect().matches.size,2);assert.ok([...rc.inspect().matches.values()].some(m=>m.ranked));assert.ok([...rc.inspect().matches.values()].some(m=>!m.ranked));
+ t+=100;rc.tick();t+=100;rc.tick();
+ const m=[...rc.inspect().matches.values()].find(m=>m.ranked);assert.equal(m.phase,'playing');
+ const leave=[...m.entries.values()].find(e=>e.team===0);
+ rc.handle(players.get(leave.pid),{op:'leave'});assert.equal(m.departed.length,1);assert.ok(m.departed[0].abandoned);
+ players.get(2).role=1;rc.handle(players.get(2),{op:'admin_cancel',match:m.id});
+ assert.equal(m.results.players.find(r=>r.uid===leave.uid).coins,0);
+});
+test('Coliseum eligibility, original interior state and isolated practice targets',()=>{
+ const f=fixture(1,{canEnterInterior:p=>p.ix===188600&&p.iy===82100});
+ const p=f.players.get(1);p.in=1;p.ix=180000;p.iy=82000;
+ f.request(1,'practice');assert.equal(f.latest(1,'error').code,'busy');
+ p.ix=188600;p.iy=82100;p.il={x:p.ix,y:p.iy,f:'Down',r:{x:500,y:700}};
+ const saved=structuredClone(p.il);
+ f.request(1,'practice');const m=f.match();assert.ok(m.practice);assert.equal(m.entries.size,1);assert.equal(p.in,0);
+ f.advance(f.config.queue.pick_ms+100);f.advance(f.config.queue.countdown_ms+100);assert.equal(m.phase,'playing');
+ const a=f.entry(1),d=m.dummies[0];a.x=d.x-70;a.y=d.y;
+ f.request(1,'cast',{slot:'basic',ax:1,ay:0});f.advance(500);assert.ok(d.hp<100);assert.ok(a.energy>0);
+ f.request(1,'leave');assert.equal(p.in,1);assert.deepEqual(p.il,saved);assert.equal(p.ix,188600);assert.equal(p.hp,100);
+});
+test('solo bot duel: all six objectives, genuine bot movement and casting, no account or reward, clean return',()=>{
+ for(const mode of Object.keys(CONFIG.modes)){
+  const f=fixture(1),p=f.players.get(1),back={x:p.x,y:p.y,hp:p.hp};
+  f.request(1,'bot_duel',{mode});const m=f.match();
+  assert.equal(m.mode,mode);assert.equal(m.entries.size,2);assert.ok(m.private&&m.botDuel);assert.equal(f.players.size,1);
+  const a=f.entry(1),bot=[...m.entries.values()].find(e=>e.bot);assert.equal(bot.team,1);assert.equal(f.latest().players.find(e=>e.bot).id,-1);
+  f.request(1,'pick',{rune:'lux'});f.advance(600);f.advance(f.config.queue.countdown_ms+100);
+  assert.equal(m.phase,'playing');const start={x:bot.x,y:bot.y};f.advance(1500);
+  assert.ok(Math.hypot(bot.x-start.x,bot.y-start.y)>10,mode+' bot stuck');
+  a.x=400;a.y=384;bot.x=560;bot.y=384;a.invUntil=0;bot.invUntil=0;f.advance(1000);
+  assert.ok(bot.cd.basic>0,mode+' no attack');
+  f.request(1,'leave');assert.equal(f.match(),undefined);assert.equal(f.rc.inspect().members.size,0);
+  assert.deepEqual({x:p.x,y:p.y,hp:p.hp},back);assert.equal(f.results().length,0);
+ }
+});
+test('bot duel disconnect and timeout do not leave orphan matches or persist results',()=>{
+ const f=fixture(1);f.request(1,'bot_duel',{mode:'rune_battle'});f.request(1,'pick',{rune:'ignis'});f.advance(600+f.config.queue.countdown_ms+100);
+ const m=f.match();m.ends=f.t()+50;f.advance(100);assert.equal(m.phase,'finished');assert.ok(m.results.players.every(r=>r.coins===0));assert.equal(f.results().length,0);
+ f.advance(f.config.queue.results_ms+100);assert.equal(f.match(),undefined);
+ f.request(1,'bot_duel',{mode:'collector'});f.rc.disconnect(1);f.players.delete(1);f.advance(f.config.queue.reconnect_ms+100);assert.equal(f.match(),undefined);
 });
