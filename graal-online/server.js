@@ -979,10 +979,10 @@ const football = require('./football')({ players: P, send: sendTo, viewPlayer: p
   blocksMove: (p,from,to) => speakers.blocksMove(p,from,to) || televisions.blocksMove(p,from,to),
   authorized: p => !!p.uh && p.economyClient && economicSession(p) && !banOf(p.uh) && !(KICKED.get(p.uh) > Date.now()) });
 // Ginásio do basquete: lugar "quadra_basquete" (slot 138 do cliente). Origem em coordenadas de interior (sem o OFF_Y de 80000):
-// x = (4096 + (138 % 20) * 1024) * 8 e y = (4096 + floor(138 / 20) * 1024) * 8. O lugar mede 64 x 44 tiles de 8 px.
-const GYM = { x: 180224, y: 81920, w: 512, h: 352 };
+// x = (4096 + (138 % 20) * 1024) * 8 e y = (4096 + floor(138 / 20) * 1024) * 8. O lugar mede 92 x 66 tiles de 8 px (quadra 640 x 384 em (48,96); as 10 primeiras linhas de tiles sao arquibancada).
+const GYM = { x: 180224, y: 81920, w: 736, h: 528 };
 const basketball = require('./basketball')({ players: P, send: sendTo, viewPlayer: p => pstate(p), interior: true,
-  court: { x: GYM.x + 32, y: GYM.y + 32, w: 448, h: 288 },
+  court: { x: GYM.x + 48, y: GYM.y + 96, w: 640, h: 384 },
   canEnter: p => !!p.in && p.ix >= GYM.x && p.ix < GYM.x + GYM.w && p.iy >= GYM.y && p.iy < GYM.y + GYM.h,
   blocksMove: (p,from,to) => speakers.blocksMove(p,from,to) || televisions.blocksMove(p,from,to),
   conflict: p => football.has(p) || ctf.has(p),

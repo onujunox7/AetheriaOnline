@@ -1,0 +1,57 @@
+{
+ "version": 1,
+ "_nota": "Todos os valores de balanceamento do Rune Clash. O servidor le este arquivo no boot; o painel admin (fase 5) vai editar uma copia persistida.",
+ "tick_ms": 50,
+ "snapshot_ms": 100,
+ "queue": {"fill_wait_ms": 15000, "min_per_team": 1, "pick_ms": 12000, "countdown_ms": 3000, "afk_ms": 20000, "results_ms": 8000, "reconnect_ms": 30000},
+ "player": {"hp": 100, "speed": 125, "radius": 6, "respawn_ms": 5000, "spawn_invuln_ms": 2000},
+ "ranked": {"enabled": false, "_nota": "Precisa de classificacao persistida (fase 4)."},
+ "scoring": {"kill": 100, "assist": 50, "crystal": 20, "damage_per_point": 10, "assist_window_ms": 8000},
+ "rewards": {"win": 30, "draw": 15, "loss": 10, "mvp_bonus": 10, "_nota": "Rune Coins calculadas, mas ainda NAO gravadas no banco (fase 4)."},
+ "modes": {
+  "collector": {"enabled": true, "name": "Rune Collector", "sizes": [3, 5], "duration_ms": 300000, "goal": 15, "hold_ms": 15000, "crystal_spawn_ms": 2000, "crystal_max": 10, "pickup_radius": 20, "arenas": ["floresta-perdida"]},
+  "rune_battle": {"enabled": false, "name": "Rune Battle", "status": "pendente"},
+  "payload": {"enabled": false, "name": "Payload", "status": "pendente"},
+  "portal_control": {"enabled": false, "name": "Portal Control", "status": "pendente"},
+  "guardian_clash": {"enabled": false, "name": "Guardian Clash", "status": "pendente"},
+  "crown_clash": {"enabled": false, "name": "Crown Clash", "status": "pendente"}
+ },
+ "arenas": {
+  "floresta-perdida": {
+   "name": "Floresta Perdida", "w": 1280, "h": 768, "tileset": "floresta", "max_players": 10,
+   "obstacles": [
+    {"x": 300, "y": 260, "w": 80, "h": 60}, {"x": 900, "y": 260, "w": 80, "h": 60},
+    {"x": 300, "y": 448, "w": 80, "h": 60}, {"x": 900, "y": 448, "w": 80, "h": 60},
+    {"x": 600, "y": 120, "w": 80, "h": 50}, {"x": 600, "y": 598, "w": 80, "h": 50}
+   ],
+   "spawns": [
+    [{"x": 96, "y": 300}, {"x": 96, "y": 384}, {"x": 96, "y": 468}, {"x": 140, "y": 340}, {"x": 140, "y": 428}],
+    [{"x": 1184, "y": 300}, {"x": 1184, "y": 384}, {"x": 1184, "y": 468}, {"x": 1140, "y": 340}, {"x": 1140, "y": 428}]
+   ],
+   "crystal_spots": [
+    {"x": 640, "y": 384}, {"x": 640, "y": 240}, {"x": 640, "y": 528}, {"x": 460, "y": 384}, {"x": 820, "y": 384},
+    {"x": 200, "y": 150}, {"x": 1080, "y": 150}, {"x": 200, "y": 618}, {"x": 1080, "y": 618}
+   ]
+  }
+ },
+ "runes": {
+  "ignis": {"name": "Ignis", "element": "fire", "enabled": true, "desc": "Fogo: esfera flamejante e area de fogo temporaria.",
+   "basic": {"kind": "projectile", "cooldown_ms": 600, "speed": 280, "range": 320, "radius": 9, "damage": 12},
+   "special": {"kind": "zone", "cooldown_ms": 9000, "range": 200, "radius": 60, "duration_ms": 4000, "tick_ms": 500, "damage": 6},
+   "ultimate": null},
+  "glacius": {"name": "Glacius", "element": "ice", "enabled": true, "desc": "Gelo: projetil congelante e parede de gelo.",
+   "basic": {"kind": "projectile", "cooldown_ms": 800, "speed": 240, "range": 300, "radius": 9, "damage": 10, "slow": {"mul": 0.6, "ms": 1500}},
+   "special": {"kind": "wall", "cooldown_ms": 10000, "range": 90, "segments": 3, "spacing": 24, "radius": 14, "duration_ms": 4000},
+   "ultimate": null},
+  "zephyr": {"name": "Zephyr", "element": "wind", "enabled": true, "desc": "Vento: rajada que empurra e deslocamento rapido.",
+   "basic": {"kind": "projectile", "cooldown_ms": 500, "speed": 360, "range": 260, "radius": 9, "damage": 8, "push": 22},
+   "special": {"kind": "dash", "cooldown_ms": 6000, "distance": 120},
+   "ultimate": null},
+  "terra": {"name": "Terra", "element": "stone", "enabled": true, "desc": "Pedra: energia terrestre pesada e barreira de pedra.",
+   "basic": {"kind": "projectile", "cooldown_ms": 900, "speed": 200, "range": 280, "radius": 12, "damage": 16},
+   "special": {"kind": "wall", "cooldown_ms": 12000, "range": 80, "segments": 3, "spacing": 28, "radius": 16, "duration_ms": 6000},
+   "ultimate": null},
+  "umbra": {"name": "Umbra", "element": "shadow", "enabled": false, "status": "pendente (fase 3)"},
+  "lux": {"name": "Lux", "element": "light", "enabled": false, "status": "pendente (fase 3)"}
+ }
+}

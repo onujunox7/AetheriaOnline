@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 
 // WebSockets reais e o tratador de mensagens de producao do server.js, com sessoes
 // autenticadas isoladas no lugar de conta/banco. Nenhum servico de producao e contatado.
@@ -11,7 +11,7 @@ const { once } = require('node:events');
 const { WebSocket, WebSocketServer } = require('ws');
 const createBasketball = require('./basketball');
 
-const GYM = { x: 180224, y: 81920, w: 512, h: 352 };
+const GYM = { x: 180224, y: 81920, w: 736, h: 528 };
 
 async function fixture() {
   const source = fs.readFileSync(path.join(__dirname, 'server.js'), 'utf8');

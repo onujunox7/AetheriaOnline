@@ -14,9 +14,9 @@ const RADIUS = 4;             // raio da bola
 const BODY = 6;               // raio do corpo do jogador
 const SPEED = 110;
 const DRIBBLE_SPEED = SPEED * 0.85;
-const HOOP_INSET = 24;        // distância da cesta até a linha de fundo
-const ARC = 118;              // a partir desta distância da cesta, o arremesso vale 3
-const SHOT_RANGE = 210;       // alcance máximo do arremesso
+const HOOP_INSET = 28;        // distância da cesta até a linha de fundo
+const ARC = 150;              // a partir desta distância da cesta, o arremesso vale 3
+const SHOT_RANGE = 280;       // alcance máximo do arremesso
 const SHOT_SPEED = 260;       // px/s de deslocamento horizontal do arremesso
 const SHOT_PEAK = 30;         // altura visual máxima do arremesso
 const PASS_SPEED = 300;
@@ -33,7 +33,7 @@ const SUBSTEPS = 4;
 const SPAWN = [0, -64, 64, -112, 112];
 const BOT_SPEED = 0.8;        // os bots do treino correm a 80% da velocidade de um jogador
 const BOT_HOLD = 650;         // tempo mínimo com a bola antes de o bot passar ou arremessar
-const BOT_SHOT = 128;         // distância até a cesta em que o bot arremessa quando está livre
+const BOT_SHOT = 160;         // distância até a cesta em que o bot arremessa quando está livre
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
@@ -64,6 +64,19 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
   const live = p => !!p && players.get(p.id) === p && p.ws.readyState === 1 && authorized(p);
   const eligible = p => live(p) && p.ok && !p.hid && canEnter(p) && !p.football && !p.spar && !p.sparPending && !p.ctf && !p.ctfQueued &&
     !conflict(p) && !p.mt && !p.cy && p.hp > 0 && Number.isFinite(at(p).x) && Number.isFinite(at(p).y);
+  // Diz exatamente qual condição de eligible() falhou, em vez de uma mensagem genérica.
+  const whyNot = p => {
+    if (!live(p)) return 'Sua sessão não está autorizada. Reconecte e entre na quadra de novo.';
+    if (!p.ok) return 'Seu personagem ainda não terminou de entrar no mundo.';
+    if (p.hid) return 'Saia do modo oculto/espectador para jogar basquete.';
+    if (!canEnter(p)) return 'O servidor não vê você dentro da quadra. Saia e entre de novo pelo menu Mundos.';
+    if (p.football || p.ctf || p.ctfQueued || conflict(p)) return 'Saia do outro minigame antes de jogar basquete.';
+    if (p.spar || p.sparPending) return 'Saia do Spar antes de jogar basquete.';
+    if (p.mt) return 'Desmonte antes de jogar basquete.';
+    if (p.cy) return 'Solte o que está carregando antes de jogar basquete.';
+    if (!(p.hp > 0)) return 'Você precisa estar vivo para jogar basquete.';
+    return 'Posição inválida na quadra. Saia e entre de novo.';
+  };
   const emit = (p, data) => { if (p && p.ws.readyState === 1) send(p.ws, { t: 'basketball', ...data }); };
   const error = (p, message) => emit(p, { op: 'error', message });
   const notice = (p, message) => emit(p, { op: 'notice', message });
@@ -374,7 +387,7 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
       if (match) return emit(p, state(match));
       if (!Number.isInteger(m.team) || m.team < 0 || m.team > 1) return error(p, 'Escolha o time antes de entrar na fila.');
       if (conflict(p) || p.football || p.ctf) return error(p, 'Saia do outro minigame antes de entrar no basquete.');
-      if (!eligible(p)) return error(p, 'Entre na quadra a pé e vivo, fora do Spar.');
+      if (!eligible(p)) return error(p, whyNot(p));
       const previous = queue.get(p.id);
       if (previous && previous.team === m.team) return emit(p, queuePacket(p.id));
       const slot = freeSlot(queue.entries(), m.team, p.id);
@@ -388,7 +401,7 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
       if (match) return emit(p, state(match));
       if (!Number.isInteger(m.team) || m.team < 0 || m.team > 1) return error(p, 'Escolha o time antes de treinar.');
       if (conflict(p) || p.football || p.ctf) return error(p, 'Saia do outro minigame antes de entrar no basquete.');
-      if (!eligible(p)) return error(p, 'Entre na quadra a pé e vivo, fora do Spar.');
+      if (!eligible(p)) return error(p, whyNot(p));
       return practice(p, m.team);
     }
     if (!match) return;

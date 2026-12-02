@@ -91,7 +91,7 @@ test('arremesso de longe vale 3 e muito longe é recusado', () => {
   entry.x = 0; entry.y = 144;
   game.handle(a, { op: 'shoot', match: match.id, round: match.round });
   assert.match(last(a, 'notice').message, /longe/);
-  entry.x = 480 - 24 - 130;
+  entry.x = 480 - 28 - 160;
   game.handle(a, { op: 'shoot', match: match.id, round: match.round });
   assert.equal(match.shot.points, 3);
 });
