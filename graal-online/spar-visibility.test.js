@@ -3,11 +3,11 @@ const fs = require('node:fs'), vm = require('node:vm');
 const source = fs.readFileSync(require.resolve('./server.js'),'utf8');
 function fixture() {
   const players = new Map(), clients = new Set();
-  const context = {P:players,wss:{clients},sendTo:(c,m)=>c.messages.push(m),setInterval:fn=>{context.snapshot=fn;}};
+  const context = {P:players,wss:{clients},sendTo:(c,m)=>c.messages.push(m),basketball:{has:()=>false,sees:()=>false,botView:()=>[]},setInterval:fn=>{context.snapshot=fn;return {unref(){}};}};
   vm.createContext(context);
-  vm.runInContext(source.slice(source.indexOf('/* v16: igual a others()'),source.indexOf('const SPAR_QUEUE ='))+'\nthis.broadcast=othersSame;',context);
-  vm.runInContext(source.slice(source.indexOf('const AN_DIR ='),source.indexOf('Promise.all([initConfigDB()')),context);
-  function player(id, extra={}) {const ws={pid:id,messages:[]}; const p={id,ok:1,x:600,y:600,ws,...extra};players.set(id,p);clients.add(ws);return p;}
+  vm.runInContext(source.split('\n').filter(line=>/^const (sparSpace|sameVisibleSpace|othersSame) =/.test(line)).join('\n')+'\nthis.broadcast=othersSame;',context);
+  vm.runInContext(source.slice(source.indexOf('const AN_DIR ='),source.indexOf('Promise.resolve().then(initConfigDB)')),context);
+  function player(id, extra={}) {const ws={pid:id,messages:[],readyState:1}; const p={id,ok:1,x:600,y:600,ws,...extra};players.set(id,p);clients.add(ws);return p;}
   return {player,snapshot:()=>context.snapshot(),broadcast:(p,m)=>context.broadcast(p,m)};
 }
 test('World spar stays visible to observers in snapshots and immediate movement',()=>{

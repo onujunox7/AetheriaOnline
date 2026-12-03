@@ -9,10 +9,10 @@ const rid = () => crypto.randomBytes(16).toString('hex');
 const SIZES = { head:[32,128],body:[128,224],shield:[38,20],sword:[128,96],hat:[192,48] };
 function crc(bytes) { let c=0xffffffff; for(const b of bytes){c^=b;for(let n=0;n<8;n++)c=(c>>>1)^((c&1)?0xedb88320:0);}return (c^0xffffffff)>>>0; }
 function chunk(tag,data) { const b=Buffer.alloc(data.length+12);b.writeUInt32BE(data.length);b.write(tag,4);data.copy(b,8);b.writeUInt32BE(crc(b.subarray(4,-4)),b.length-4);return b; }
-function png(kind,color=100) {
+function png(kind,color=100,opaque=false) {
   const [w,h]=SIZES[kind], ih=Buffer.alloc(13);ih.writeUInt32BE(w);ih.writeUInt32BE(h,4);ih[8]=8;ih[9]=6;
   const pixels=Buffer.alloc((w*4+1)*h);
-  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const at=y*(w*4+1)+1+x*4;pixels[at]=color;pixels[at+1]=(x%4)*40;pixels[at+2]=(y%4)*40;pixels[at+3]=255;}
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const at=y*(w*4+1)+1+x*4;pixels[at]=color;pixels[at+1]=(x%4)*40;pixels[at+2]=(y%4)*40;pixels[at+3]=kind==="sword"&&!opaque&&x%32>=8?0:255;}
   return 'data:image/png;base64,'+Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',ih),chunk('IDAT',zlib.deflateSync(pixels)),chunk('IEND',Buffer.alloc(0))]).toString('base64');
 }
 // Two complete GIF frames with explicit LZW clears: deterministic fixture, no encoder dependency.
@@ -20,9 +20,9 @@ function gif(kind) {
   const [w,h]=SIZES[kind], header=Buffer.alloc(13);header.write('GIF89a');header.writeUInt16LE(w,6);header.writeUInt16LE(h,8);header[10]=0x80;
   const parts=[header,Buffer.from([30,50,100,180,50,30])];
   for(let frame=0;frame<2;frame++){
-    parts.push(Buffer.from([0x21,0xf9,4,0,frame?25:10,0,0,0]));
+    parts.push(Buffer.from([0x21,0xf9,4,kind==="sword"?1:0,frame?25:10,0,0,0]));
     const descriptor=Buffer.alloc(10);descriptor[0]=0x2c;descriptor.writeUInt16LE(w,5);descriptor.writeUInt16LE(h,7);parts.push(descriptor,Buffer.from([2]));
-    const codes=[];for(let pixel=0;pixel<w*h;pixel++)codes.push(4,frame);codes.push(5);
+    const codes=[];for(let pixel=0;pixel<w*h;pixel++)codes.push(4,kind==="sword"?(pixel%w%32>=8?0:1):frame);codes.push(5);
     const packed=Buffer.alloc(Math.ceil(codes.length*3/8));codes.forEach((code,index)=>{const bit=index*3;packed[bit>>3]|=code<<(bit&7);if((bit&7)>5)packed[(bit>>3)+1]|=code>>(8-(bit&7));});
     for(let at=0;at<packed.length;at+=255){const block=packed.subarray(at,at+255);parts.push(Buffer.from([block.length]),block);}parts.push(Buffer.from([0]));
   }

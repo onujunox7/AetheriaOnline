@@ -20,7 +20,7 @@ const source=fs.readFileSync(path.join(__dirname,'server.js'),'utf8');
 const start=source.indexOf("if (m.t === 'hi') {"),end=source.indexOf("if (m.t === 'auth')",start);
 assert.ok(start>=0&&end>start);
 function hello(){let snapshots=0,syncs=0;const handler=vm.runInNewContext('(function(p,m){const ws={};'+source.slice(start,end)+'})',{
- sendTo:()=>{},groundSnapshot:()=>snapshots++,fishing:{sync:()=>syncs++},
+ sendTo:()=>{},refreshGuild:async()=>{},groundSnapshot:()=>snapshots++,fishing:{sync:()=>syncs++},
  sha:()=> 'guest-hash',P:new Map(),banOf:()=>null,KICKED:new Map(),AD:{admins:{}},setRole:()=>{},
  setTimeout:()=>{},fmtDur:()=>'',banMsg:()=>'',football:{disconnect:()=>{}},ctf:{disconnect:()=>{}},parties:{disconnect:()=>{}},others:()=>{}
 });return {handler,get snapshots(){return snapshots;},get syncs(){return syncs;}};}

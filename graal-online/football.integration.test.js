@@ -45,7 +45,7 @@ async function fixture() {
       P: players, wss: server, pstate, Date, console, SPAR_QUEUE: [], PFC: new Map(),
       others: (sender, data) => { for (const q of players.values()) if (q.id !== sender) send(q.ws, data); },
       num: (v, lo, hi) => Math.max(lo, Math.min(hi, +v || 0)),
-      economicSession: () => false, electHost() {}, balloonMode: () => 0,
+      economicSession: () => false, economy:{peek:()=>null}, packetGuard:require("./packet-guard").create({log:()=>{}}), electHost() {}, balloonMode: () => 0,
       requestSpar() { throw new Error('football client reached Spar handler'); },
       parties: { handle() {} }
     });

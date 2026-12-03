@@ -42,3 +42,14 @@ test('Browser file picker handles selection, cancellation, size limits and read 
   assert.ok(removed);assert.equal(read,['valid','error'].includes(scenario));
  }
 });
+
+test('Sword uploads reject opaque images and accept transparent sheets', async()=>{
+ assert.throws(()=>looks.buy({gl:0,looks:looks.empty()},{kind:'sword',png:png('sword',100,true),price:0},{}),{code:'invalid_png'});
+ assert.ok((await looks.prepare('sword',png('sword'))).id);
+});
+test('Account supports 32 hats and rejects the 33rd',()=>{
+ const s={gl:0,looks:looks.empty()};
+ for(let i=0;i<32;i++)looks.buy(s,{kind:'hat',png:png('hat',i),price:0},{});
+ assert.equal(s.looks.library.hat.length,32);
+ assert.throws(()=>looks.buy(s,{kind:'hat',png:png('hat',33),price:0},{}),{code:'capacity'});
+});

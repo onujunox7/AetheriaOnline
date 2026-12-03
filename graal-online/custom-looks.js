@@ -3,7 +3,7 @@ const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { execFile } = require('node:child_process');
 const KINDS = ['head', 'body', 'shield', 'sword', 'hat'];
-const MAX_PNG = 65536, MAX_LIBRARY_BYTES = 400000, MAX_PER_KIND = 8;
+const MAX_PNG = 65536, MAX_LIBRARY_BYTES = 2000000, MAX_PER_KIND = 32;
 const FULL_REFUND_MS = 5 * 60 * 60 * 1000;
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 function prices(config = {}) {
@@ -24,7 +24,7 @@ function crc32(bytes) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 // Validate the complete PNG before persisting or charging. Inflation is bounded by dimensions.
-function validate(kind, png, animation = null) {
+function validate(kind, png, animation = null, strictSword = false) {
   if (animation !== null) {
     if (!animation || !Number.isSafeInteger(animation.height) || animation.height < 1 || animation.height > 1024 || !Array.isArray(animation.delays) || !animation.delays.length || animation.delays.length > 32 || animation.delays.some(d=>!Number.isFinite(d)||d<0.02||d>600)) fail('invalid_png');
     animation = {height:animation.height,delays:[...animation.delays]};
@@ -56,6 +56,21 @@ function validate(kind, png, animation = null) {
   try { raw = zlib.inflateSync(Buffer.concat(compressed), { maxOutputLength: expected }); } catch { fail('invalid_png'); }
   if (raw.length !== expected) fail('invalid_png');
   for (let y = 0; y < h; y++) if (raw[y * (row + 1)] > 4) fail('invalid_png');
+  if(kind==='sword'&&strictSword){
+    if(color!==6||depth!==8)fail('invalid_png');
+    const paeth=(a,b,c)=>{const p=a+b-c,pa=Math.abs(p-a),pb=Math.abs(p-b),pc=Math.abs(p-c);return pa<=pb&&pa<=pc?a:pb<=pc?b:c;};
+    let prev=Buffer.alloc(row),transparent=0,visible=0;
+    for(let y=0;y<h;y++){
+      const filter=raw[y*(row+1)],data=Buffer.from(raw.subarray(y*(row+1)+1,(y+1)*(row+1)));
+      for(let x=0;x<row;x++){
+        const a=x>=4?data[x-4]:0,b=prev[x],c=x>=4?prev[x-4]:0;
+        data[x]=(data[x]+(filter===1?a:filter===2?b:filter===3?Math.floor((a+b)/2):filter===4?paeth(a,b,c):0))&255;
+      }
+      for(let x=3;x<row;x+=4){if(data[x]<=8)transparent++;else if(data[x]>=128)visible++;}
+      prev=data;
+      if((y+1)%96===0){if(transparent<w*96*.20||visible<16)fail('invalid_png');transparent=visible=0;}
+    }
+  }
   return { id: crypto.createHash('sha256').update(bytes).digest('hex'), png, ...(animation ? { animation } : {}) };
 }
 function gifInfo(kind, bytes) {
@@ -86,7 +101,7 @@ function gifInfo(kind, bytes) {
   fail('invalid_png');
 }
 async function prepare(kind, data, metadata = null) {
-  if (typeof data !== 'string' || !data.startsWith('data:image/gif;base64,')) return validate(kind,data,metadata);
+  if (typeof data !== 'string' || !data.startsWith('data:image/gif;base64,')) return validate(kind,data,metadata,true);
   if (data.length > 22 + Math.ceil(MAX_PNG / 3) * 4 || !/^data:image\/gif;base64,[A-Za-z0-9+/]+={0,2}$/.test(data)) fail('invalid_png');
   const bytes = Buffer.from(data.slice(22),'base64');
   if (bytes.toString('base64') !== data.slice(22)) fail('invalid_png');
@@ -96,7 +111,7 @@ async function prepare(kind, data, metadata = null) {
       {timeout:5000,maxBuffer:MAX_PNG,windowsHide:true,encoding:'buffer'}, (error,output) => error ? reject(Object.assign(new Error('invalid_png'),{code:'invalid_png'})) : resolve(output));
     child.stdin.on('error',()=>{}); child.stdin.end(bytes);
   });
-  const asset = validate(kind,'data:image/png;base64,'+png.toString('base64'),animation);
+  const asset = validate(kind,'data:image/png;base64,'+png.toString('base64'),animation,true);
   asset.id = crypto.createHash('sha256').update(bytes).digest('hex');
   return asset;
 }
@@ -130,7 +145,7 @@ function ensure(state) {
   return looks;
 }
 function buy(state, request, config, prepared = null) {
-  const asset = prepared || validate(request.kind, request.png), fee = prices(config)[request.kind];
+  const asset = prepared || validate(request.kind, request.png,null,true), fee = prices(config)[request.kind];
   if (request.price !== fee) fail('shop_changed');
   const looks = ensure(state), items = looks.library[request.kind];
   if (items.some(a => a.id === asset.id)) fail('already_owned');

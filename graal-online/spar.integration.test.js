@@ -18,7 +18,7 @@ async function waitFor(predicate) {
   throw new Error('Timed out waiting for local Spar messages');
 }
 
-async function fixture() {
+async function fixture(worldMode='audit') {
   const source = fs.readFileSync(path.join(__dirname, 'server.js'), 'utf8');
   const slice = (start, end) => {
     const a = source.indexOf(start), b = source.indexOf(end, a);
@@ -29,21 +29,25 @@ async function fixture() {
   let time = Date.now(), nextTimer = 1, nextId = 1, purchases = 0;
   const send = (ws, message) => { if (ws.readyState === 1) ws.send(typeof message === 'string' ? message : JSON.stringify(message)); };
   const others = (id, message) => { for (const p of players.values()) if (p.id !== id) send(p.ws, message); };
-  const economy = { purchase: async () => { purchases++; return { effect: 'heal' }; },
+  const states=new Map(); const economy = { peek: acc => states.get(acc)||null, purchase: async () => { purchases++; return { effect: 'heal' }; },
     consume: async () => { purchases++; return { effect: 'hp:30' }; },
     pickup: async () => { purchases++; return { effect: 'hp:10' }; } };
   const common = { P: players, sendTo: send, others, require,
     Date: { now: () => time },
     setTimeout: fn => { const id = nextTimer++; timers.set(id, fn); return id; },
     clearTimeout: id => timers.delete(id),
-    economicSession: () => true, economy, NP: { a: [] }, console };
+    economicSession: () => true, economy, balloonInvites: {allowed:()=>false}, NP: { a: [] }, console };
+  common.pvp=require('./pvp')({players,authorized:common.economicSession,send:(p,m)=>send(p.ws,m),broadcast:()=>{},now:()=>time});
+  common.worldCombat=require('./world-combat').create({mode:worldMode,now:()=>time,log:()=>{}});
+  common.packetGuard=require('./packet-guard').create({now:()=>time,log:()=>{}});
   const context = vm.createContext(common);
   const helpers = vm.runInContext(slice('const SPAR_QUEUE =', 'function requestSpar(') + '\n' +
     slice('async function economicRequest(', 'function applySv(') +
     '\n({startSpar,finishSpar,SPAR_MATCHES,SPAR_PENDING,SPAR_HP,SPAR_HIT_DAMAGE,PLAYER_HIT_INV_MS,economicRequest});', context);
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(server, 'listening');
-  const { normAn, pstate } = vm.runInNewContext(slice('const AN_DIR =', 'setInterval(') + '\n({normAn,pstate});');
+  const { normAn, pstate, balloonMode, balloonAloft } = vm.runInContext(slice('function balloonMode(', 'setInterval(') + '\n({normAn,pstate,balloonMode,balloonAloft});',context);
+  const mapCollision=require('./map-collision').create({mode:'enforce',send,log:()=>{}});
   const handler = slice("  ws.on('message', d => {", "  ws.on('close',");
   const clients = [];
   server.on('connection', ws => {
@@ -53,14 +57,15 @@ async function fixture() {
       ok: 1, hp: id === 1 ? 60 : 9800, hm: id === 1 ? 60 : 9800,
       lv: id === 1 ? 1 : 999, x: 600, y: 600, nm: 'Player ' + id, an: 'Idle_Down', pi: { spo: 0 } };
     players.set(id, p);
-    const local = vm.createContext({ ...common, ...helpers, ws, p, id, normAn, pstate,
+    const local = vm.createContext({ ...common, ...helpers, ws, p, id, normAn, pstate, balloonMode, balloonAloft, mapCollision,
+      basketball:{has:()=>false},runeClash:{has:()=>false},territories:{states:new Map()},
       football: {}, dungeon: { correct() {} }, electHost() {},
       othersSame: (sender, message) => others(sender.id, message),
       num: (v, lo, hi) => Math.max(lo, Math.min(hi, +v || 0)) });
     vm.runInContext(handler, local);
     send(ws, { t: 'id', id });
   });
-  return { players, helpers, advance: ms => { time += ms; }, purchases: () => purchases,
+  return { players, states, helpers, advance: ms => { time += ms; }, purchases: () => purchases,
     start(a, b, config = null) {
       helpers.startSpar(players.get(a), players.get(b), config);
       for (const [id, callback] of timers) { timers.delete(id); callback(); }
@@ -160,4 +165,43 @@ test('Spar: six confirmed hits regardless of level, client damage, health claims
     await low.flush();
     assert.equal(f.purchases(), 1, 'healing stayed blocked outside Spar');
   } finally { await f.close(); }
+});
+
+
+test('world PvP rejects dead attackers, zero damage and repeated hits without breaking valid combat',{timeout:10000},async()=>{
+ const f=await fixture();
+ try{
+  const a=await f.connect(),b=await f.connect(),c=await f.connect();
+  for(const q of [a,b,c])f.players.get(q.id).pi.spo=1;
+  const pa=f.players.get(a.id),pb=f.players.get(b.id);
+  const hits=()=>b.messages.filter(m=>m.t==='ph').length;
+  a.send({t:'ph',to:b.id,d:0});await a.flush();assert.equal(hits(),0);
+  pa.hp=0;a.send({t:'ph',to:b.id,d:10});await a.flush();assert.equal(hits(),0);
+  pa.hp=60;a.send({t:'ph',to:b.id,d:10});await a.flush();await waitFor(()=>hits()===1);
+  c.send({t:'ph',to:b.id,d:10});await c.flush();assert.equal(hits(),1);
+  f.advance(2000);
+  a.send({t:'ph',to:b.id,d:10});await a.flush();await waitFor(()=>hits()===2);
+  f.advance(2000);pb.hp=0;
+  a.send({t:'ph',to:b.id,d:10});await a.flush();assert.equal(hits(),2);
+ }finally{await f.close();}
+});
+
+test('world combat staged enforcement caps damage and HP in real handler',{timeout:10000},async()=>{
+ const f=await fixture('enforce');
+ try{
+  const a=await f.connect(),b=await f.connect();
+  const pa=f.players.get(a.id),pb=f.players.get(b.id);
+  for(const p of [pa,pb]){
+   f.states.set(p.acc,{lvl:1,up:0,kills:0});p.hp=60;p.hm=60;p.lv=1;p.pi.spo=1;p.x=6704;p.y=17104;
+  }
+  b.send({t:'u',x:6704,y:17104,lv:999,hp:99999,hm:99999,an:'Idle_Down'});await b.flush();
+  assert.equal(pb.hp,60);assert.equal(pb.hm,60);assert.equal(pb.lv,1);
+  a.send({t:'ph',to:b.id,d:2000});await a.flush();
+  await waitFor(()=>b.messages.some(m=>m.t==='ph'));
+  assert.equal(b.messages.find(m=>m.t==='ph').d,34);assert.equal(pb.hp,26);
+  b.send({t:'u',x:6704,y:17104,lv:1,hp:60,hm:60,an:'Idle_Down'});await b.flush();assert.equal(pb.hp,26);
+  f.advance(2000);a.send({t:'ph',to:b.id,d:2000});await a.flush();
+  await waitFor(()=>a.messages.some(m=>m.t==='pk'));assert.equal(pb.hp,0);
+  b.send({t:'pk',by:a.id});await b.flush();assert.equal(a.messages.filter(m=>m.t==='pk').length,1);
+ }finally{await f.close();}
 });

@@ -75,9 +75,9 @@ test('habilidades: recarga validada no servidor; projetil fere inimigo e nao ali
  const hp=enemy.hp;a.invUntil=0;castOnce();f.advance(50);assert.equal(f.match().proj.length,0,'recarga ignorada');
  f.advance(700);castOnce();f.advance(500);assert.ok(enemy.hp<hp,'segundo disparo apos recarga nao feriu');
  f.request(1,'cast',{slot:'basic',ax:NaN,ay:0});f.request(1,'cast',{slot:'ultimate',ax:1,ay:0});// invalidos ignorados
- // parede de pedra
- a.rune='terra';a.cd.special=0;ally.x=100;ally.y=100;enemy.x=420;enemy.y=384;enemy.invUntil=0;a.x=300;a.y=384;
- f.request(1,'cast',{slot:'special',ax:1,ay:0});f.advance(50);assert.ok(f.match().barriers.length>=1);
+ // fortaleza de pedra
+ a.rune='terra';a.cd.ultimate=0;a.energy=100;ally.x=100;ally.y=100;enemy.x=420;enemy.y=384;enemy.invUntil=0;a.x=300;a.y=384;
+ f.request(1,'cast',{slot:'ultimate',ax:0,ay:1});f.advance(50);assert.ok(f.match().barriers.length>=1);
  const before=enemy.hp;a.rune='ignis';a.cd.basic=0;f.request(1,'cast',{slot:'basic',ax:1,ay:0});f.advance(800);assert.equal(enemy.hp,before,'projetil atravessou a barreira');
 });
 
@@ -142,13 +142,13 @@ test('quatro supremas: energia, recarga, tempestade, prisao, tornado e fortaleza
   a.energy=100;cast();assert.equal(a.energy,0);assert.ok(a.cd.ultimate>f.t());
   const count=m.zones.length+m.barriers.length;assert.ok(count>0,rune);
   a.energy=100;cast();assert.equal(m.zones.length+m.barriers.length,count,'recarga ignorada');
-  if(rune==='terra'){assert.ok(m.barriers.length>=5);assert.ok(a.invUntil>f.t());}
+  if(rune==='terra'){assert.equal(m.barriers.length,12);assert.equal(m.zones[0].kind,'fortress');}
   else{
    const zone=m.zones[0];enemy.x=zone.x-35;enemy.y=zone.y;
    const oldDist=Math.hypot(enemy.x-zone.x,enemy.y-zone.y);
    f.advance(550);assert.ok(enemy.hp<100,rune+' dano');
-   if(rune==='glacius')assert.ok(enemy.slowMul<=.15&&enemy.slowUntil>f.t());
-   if(rune==='zephyr')assert.ok(Math.hypot(enemy.x-zone.x,enemy.y-zone.y)<oldDist);
+   if(rune==='glacius')assert.ok(enemy.lockUntil>f.t()&&enemy.lockKind==='ice');
+   if(rune==='zephyr')assert.ok(enemy.lockUntil>f.t()&&enemy.lockKind==='wind');
   }
   f.advance(6500);assert.equal(m.zones.length+m.barriers.length,0,'efeito nao expirou');
  }
@@ -211,14 +211,24 @@ test('Guardian Clash energy pickup, guardian attack, win; Crown Clash possession
  const teammate=f.entry(3);teammate.x=o.x;teammate.y=o.y;f.advance(600);assert.equal(o.carrier,teammate.uid);
  m.score[0]=90;f.advance(50);assert.equal(m.winner,0);
 });
-test('Umbra clone absorbs enemy projectile; Lux heals allies and sanctuary grants protection',()=>{
+
+test('special rework: frost protection, seismic damage, two hostile shadows and non-stacking blessing',()=>{
  const f=fixture(6);f.startMatch();const m=f.match(),a=f.entry(1),e=f.entry(2),ally=f.entry(3);
- a.rune='umbra';a.x=400;a.y=384;e.x=510;e.y=384;e.invUntil=0;
- f.request(1,'cast',{slot:'special',ax:1,ay:0});assert.equal(m.clones.length,1);
- f.request(2,'cast',{slot:'basic',ax:-1,ay:0});f.advance(500);assert.equal(m.clones.length,0);assert.equal(a.hp,100);
- a.rune='lux';a.cd.special=0;ally.x=420;ally.y=384;ally.hp=50;e.hp=60;
- f.request(1,'cast',{slot:'special',ax:1,ay:0});assert.equal(ally.hp,75);assert.equal(e.hp,60);
- a.energy=100;f.request(1,'cast',{slot:'ultimate',ax:1,ay:0});f.advance(550);assert.ok(ally.hp>75);assert.ok(ally.invUntil>f.t());assert.equal(e.hp,60);
+ m.arena.obstacles=[];for(const unit of m.entries.values()){unit.invUntil=0;unit.x=100;unit.y=100;}
+ a.x=400;a.y=384;e.x=460;e.y=384;ally.x=410;ally.y=400;
+ a.rune='glacius';e.rune='ignis';f.request(1,'cast',{slot:'special',ax:1,ay:0});
+ assert.ok(a.guardUntil>f.t());f.request(2,'cast',{slot:'basic',ax:-1,ay:0});f.advance(500);assert.equal(a.hp,93);
+ a.rune='terra';a.cd.special=0;f.request(1,'cast',{slot:'special',ax:1,ay:0});f.advance(800);
+ assert.equal(e.hp,82);assert.ok(e.slowUntil>f.t());assert.equal(m.barriers.length,0);
+ a.rune='umbra';a.cd.special=0;f.request(1,'cast',{slot:'special',ax:1,ay:0});assert.equal(m.clones.length,2);assert.ok(m.clones.every(c=>c.hp===22&&c.ownerPid===1));
+ const before=e.hp;f.advance(1800);assert.ok(e.hp<before);assert.ok(e.hp>=before-20);assert.equal(ally.hp,100);
+ const clone=m.clones[0];clone.hp=1; e.x=clone.x+30;e.y=clone.y;e.cd.basic=0;f.request(2,'cast',{slot:'basic',ax:-1,ay:0});f.advance(200);assert.ok(m.clones.length<2);
+ f.advance(5200);assert.ok(m.clones.length>0);for(const c of m.clones)c.hp=0;f.advance(50);assert.equal(m.clones.length,0);
+ a.rune='lux';a.cd.special=0;a.x=400;a.y=384;ally.x=420;ally.y=384;ally.hp=50;e.x=480;e.y=384;e.hp=100;e.invUntil=0;
+ f.request(1,'cast',{slot:'special',ax:1,ay:0});assert.equal(ally.hp,50);assert.ok(a.buffUntil>f.t()&&ally.buffUntil>f.t());assert.ok(!(e.buffUntil>f.t()));
+ a.cd.basic=0;f.request(1,'cast',{slot:'basic',ax:1,ay:0});f.advance(500);assert.equal(e.hp,89);
+ f.advance(5000);a.cd.basic=0;f.request(1,'cast',{slot:'basic',ax:1,ay:0});f.advance(500);assert.equal(e.hp,80);
+ a.energy=100;f.request(1,'cast',{slot:'ultimate',ax:1,ay:0});f.advance(550);assert.ok(ally.hp>50);assert.ok(ally.invUntil<=f.t());
 });
 test('private Rune Clash room: password, invite, full teams, spectator, no coins, host control',()=>{
  const f=fixture(8),room=(id,op,extra={})=>f.request(id,op,{version:2,...extra});
@@ -344,4 +354,67 @@ test('forest grid: swim areas are not solid, trees/fences/shrubs/stumps are soli
  for(const pt of [{x:128,y:264},{x:392,y:255},{x:640,y:92}])assert.ok(create.isBlocked('floresta-perdida',pt),JSON.stringify(pt));
  const f=fixture(6);f.startMatch();const e=f.entry(1);e.x=p.x;e.y=p.y;f.request(1,'move',{seq:1,dx:1,dy:0});f.advance(100);assert.ok(Math.abs(e.x-p.x-9)<.001);
  assert.equal(f.latest().players.find(p=>p.id===1).swimming,true);
+});
+
+test('lightning dash damages each traversed enemy once, excludes allies and respects walls and cooldown',()=>{
+ const f=fixture(6);f.startMatch();const m=f.match(),a=f.entry(1),e=f.entry(2),ally=f.entry(3),e2=f.entry(4),blocked=f.entry(6);
+ m.arena.obstacles=[];for(const u of m.entries.values()){u.x=100;u.y=100;u.invUntil=0;}
+ a.rune='zephyr';a.x=300;a.y=384;e.x=335;e.y=384;ally.x=350;ally.y=384;e2.x=390;e2.y=384;blocked.x=465;blocked.y=384;
+ f.request(1,'cast',{slot:'special',ax:1,ay:0});
+ assert.equal(e.hp,92);assert.equal(e2.hp,92);assert.equal(ally.hp,100);assert.equal(blocked.hp,100);assert.equal(a.x,420);
+ assert.equal(a.cd.special-f.t(),6000);
+ const evt=(f.latest(1).events||[]).find(v=>v.k==='cast'&&v.id===a.pid)||m.events.find(v=>v.k==='cast'&&v.id===a.pid);assert.equal(evt.fromX,300);assert.equal(evt.x,420);
+ f.request(1,'cast',{slot:'special',ax:-1,ay:0});assert.equal(e.hp,92);
+ a.cd.special=0;a.x=300;a.y=384;m.arena.obstacles=[{x:345,y:340,w:20,h:100}];e2.x=390;
+ f.request(1,'cast',{slot:'special',ax:1,ay:0});assert.equal(e2.hp,92);assert.ok(a.x<345);
+});
+
+test('special balance: persistent shadows, refill only missing units, five second buffs and larger fissure',()=>{
+ const f=fixture(6);f.startMatch();const m=f.match(),a=f.entry(1),enemy=f.entry(2);
+ m.arena.obstacles=[];for(const u of m.entries.values()){u.x=100;u.y=100;u.invUntil=0;}
+ a.x=400;a.y=384;a.rune='umbra';
+ f.request(1,'cast',{slot:'special',ax:1,ay:0});
+ const first=m.clones.map(c=>c.id);assert.equal(first.length,2);
+ f.advance(60000);assert.deepEqual(m.clones.map(c=>c.id),first);
+ a.cd.special=0;f.request(1,'cast',{slot:'special',ax:1,ay:0});
+ assert.deepEqual(m.clones.map(c=>c.id),first);assert.equal(a.cd.special,0);
+ a.hp=0;a.respawnAt=0;f.advance(1000);assert.deepEqual(m.clones.map(c=>c.id),first);a.hp=100;
+ m.clones[0].hp=0;f.advance(50);assert.equal(m.clones.length,1);
+ m.clones[0].hp=12;a.cd.special=0;f.request(1,'cast',{slot:'special',ax:1,ay:0});
+ assert.equal(m.clones.length,2);assert.equal(m.clones[0].id,first[1]);assert.equal(m.clones[0].hp,12);
+ a.rune='glacius';a.cd.special=0;f.request(1,'cast',{slot:'special',ax:1,ay:0});
+ assert.equal(a.guardUntil-f.t(),5000);
+ a.rune='lux';a.cd.special=0;f.request(1,'cast',{slot:'special',ax:1,ay:0});
+ assert.equal(a.buffUntil-f.t(),5000);
+ a.rune='terra';a.cd.special=0;f.request(1,'cast',{slot:'special',ax:1,ay:0});
+ assert.equal(m.zones.at(-1).slow.ms,2500);
+ a.rune='ignis';a.cd.special=0;f.request(1,'cast',{slot:'special',ax:1,ay:0});
+ assert.equal(m.zones.at(-1).r,68);
+ f.request(1,'leave');assert.equal(m.clones.length,0);
+});
+
+test('six ultimate rework: healing only, continuous pull, closed fortress, meteor slow, freeze and electric pulses',()=>{
+ for(const rune of ['ignis','glacius','zephyr','terra','umbra','lux']){
+  const f=fixture(6);f.startMatch();const m=f.match(),a=f.entry(1),e=f.entry(2),ally=f.entry(3);
+  m.arena.obstacles=[];for(const u of m.entries.values()){u.x=100;u.y=100;u.invUntil=0;}
+  a.rune=rune;a.x=400;a.y=384;a.energy=100;
+  f.request(1,'cast',{slot:'ultimate',ax:1,ay:0});
+  const z=m.zones[0];assert.ok(z,rune);
+  e.x=z.x+45;e.y=z.y;ally.x=z.x;ally.y=z.y;ally.hp=50;
+  if(rune==='terra'){
+   assert.equal(m.barriers.length,12);
+   for(let i=0;i<12;i++){const b=m.barriers[i],n=m.barriers[(i+1)%12];assert.ok(Math.hypot(b.x-n.x,b.y-n.y)<b.r+n.r);}
+   e.x=z.x+70;f.advance(300);assert.equal(e.hp,95);assert.equal(ally.hp,50);
+  }else if(rune==='lux'){
+   e.hp=50;f.advance(550);assert.equal(e.hp,50);assert.equal(ally.hp,58);assert.ok(ally.invUntil<=f.t());ally.x=z.x+200;f.advance(1000);assert.equal(ally.hp,58);
+  }else if(rune==='umbra'){
+   f.advance(200);assert.ok(e.x<z.x+30);f.advance(400);assert.equal(e.hp,93);
+  }else{
+   f.advance(550);
+   if(rune==='ignis'){assert.equal(e.hp,86);assert.equal(e.slowMul,.65);assert.ok(e.slowUntil-f.t()>=1900);}
+   if(rune==='glacius'){assert.equal(e.hp,94);assert.equal(e.lockKind,'ice');assert.ok(e.lockUntil-f.t()>=1900);const x=e.x;f.request(2,'move',{seq:1,dx:1,dy:0});f.advance(100);assert.equal(e.x,x);const cd=e.cd.basic;f.request(2,'cast',{slot:'basic',ax:1,ay:0});assert.equal(e.cd.basic,cd);}
+   if(rune==='zephyr'){assert.equal(e.hp,93);assert.equal(e.lockKind,'wind');assert.ok(e.lockUntil>f.t());f.advance(400);assert.ok(e.lockUntil<=f.t());}
+   assert.equal(ally.hp,50);
+  }
+ }
 });

@@ -13,13 +13,14 @@ module.exports=function createRoomInvites({players,emit,now,roomOf,canJoin,roomL
   if(!r||r.match||r.host!==p.id)return error(p,'Somente o anfitrião pode convidar na sala de espera.');
   if(r.members.size>=r.size*2)return error(p,'A sala está cheia.');
   if(t-(last.get(p.id)??-Infinity)<3000)return error(p,'Aguarde alguns segundos antes de convidar novamente.');
-  last.set(p.id,t);
   const name=typeof m.name==='string'?m.name.trim().slice(0,32).toLowerCase():'';
-  if(!name)return error(p,'Digite o nome do jogador.');
-  const found=[...players.values()].filter(q=>q!==p&&!q.hid&&String(q.nm||'').toLowerCase()===name&&canJoin(q)&&!roomOf(q.id));
+  const targetId=Number.isSafeInteger(m.target)?m.target:null;
+  if(targetId===null&&!name)return error(p,'Selecione um jogador.');
+  const found=[...players.values()].filter(q=>q!==p&&!q.hid&&(targetId!==null?q.id===targetId:String(q.nm||'').toLowerCase()===name)&&canJoin(q)&&!roomOf(q.id));
   if(found.length!==1)return error(p,'Jogador indisponível ou nome não encontrado/ambíguo.');
   const target=found[0];
   if(pending.has(target.id))return error(p,'Este jogador já tem um convite pendente.');
+  last.set(p.id,t);
   const token=randomBytes(16).toString('hex');
   pending.set(target.id,{token,from:p,target,room:r,until:t+60000});
   emit(target,{op:'room_invite',token,fromName:nick(p),roomName:String(r.name).slice(0,32),size:r.size,expires:60});

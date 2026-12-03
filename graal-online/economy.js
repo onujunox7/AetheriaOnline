@@ -124,9 +124,10 @@ class Economy {
    const state=expireDrops(row.rows[0].state);
    const receipt=await db.query('SELECT fingerprint,result FROM graal_economy_receipts WHERE account_id=$1 AND request_id=$2',[id,rid]);
    if(receipt.rowCount){if(receipt.rows[0].fingerprint!==fingerprint)throw error('request_conflict');await db.query('COMMIT');return {state:this.remember(id,state),...receipt.rows[0].result,duplicate:true};}
-   const result=await mutate(state,db)||{};state.v++;
+   const result=await mutate(state,db)||{};if(!authorized())throw error('session_changed');state.v++;
    await db.query('UPDATE graal_economy SET state=$2::jsonb,updated_at=now() WHERE account_id=$1',[id,JSON.stringify(state)]);
    await db.query('INSERT INTO graal_economy_receipts(account_id,request_id,fingerprint,result) VALUES($1,$2,$3,$4::jsonb)',[id,rid,fingerprint,JSON.stringify(result)]);
+   if(!authorized())throw error('session_changed');
    await db.query('COMMIT');return {state:this.remember(id,state),...result};
   }catch(e){await db.query('ROLLBACK').catch(()=>{});throw e;}finally{db.release();}
  }
@@ -247,7 +248,7 @@ class Economy {
    await db.query('BEGIN');await db.query("SET LOCAL lock_timeout = '5s'");await db.query("SET LOCAL statement_timeout = '8s'");
    const order=idA<idB?[idA,idB]:[idB,idA];
    for(const accId of order)await db.query('INSERT INTO graal_economy(account_id,state) VALUES($1,$2::jsonb) ON CONFLICT DO NOTHING',[accId,JSON.stringify(legacyState())]);
-   const rows={};
+   const rows=Object.create(null);
    for(const accId of order){
     const r=await db.query('SELECT state FROM graal_economy WHERE account_id=$1 FOR UPDATE',[accId]);
     rows[accId]=expireDrops(r.rows[0].state);
@@ -268,20 +269,28 @@ class Economy {
    };
    check(sA,offerA);check(sB,offerB);
    const glA=integer(offerA.gl,0,1000000000),glB=integer(offerB.gl,0,1000000000);
-   sA.gl=Math.min(1000000000,sA.gl-glA+glB);
-   sB.gl=Math.min(1000000000,sB.gl-glB+glA);
+   const balanceA=sA.gl-glA+glB,balanceB=sB.gl-glB+glA;
+   if(balanceA>1000000000||balanceB>1000000000)throw error('capacity');
+   sA.gl=balanceA;sB.gl=balanceB;
    const hA=new Set(Array.isArray(sA.hats)?sA.hats:[]),hB=new Set(Array.isArray(sB.hats)?sB.hats:[]);
-   for(const h of (offerA.hats||[])){hA.delete(h);hB.add(h);}
-   for(const h of (offerB.hats||[])){hB.delete(h);hA.add(h);}
+   const sendA=new Set(offerA.hats||[]),sendB=new Set(offerB.hats||[]);
+   for(const h of sendA)if(hB.has(h)&&!sendB.has(h))throw error('already_owned');
+   for(const h of sendB)if(hA.has(h)&&!sendA.has(h))throw error('already_owned');
+   for(const h of sendA)hA.delete(h);
+   for(const h of sendB)hB.delete(h);
+   for(const h of sendA)hB.add(h);
+   for(const h of sendB)hA.add(h);
    sA.hats=[...hA];sB.hats=[...hB];
    if(sA.hat&&!hA.has(sA.hat))sA.hat='';
    if(sB.hat&&!hB.has(sB.hat))sB.hat='';
    sA.fish=sA.fish||{};sB.fish=sB.fish||{};
    for(const [k,v] of Object.entries(offerA.fish||{})){const n=integer(v,0,999999);if(n>0){addFish(sA.fish,k,-n);addFish(sB.fish,k,n);}}
    for(const [k,v] of Object.entries(offerB.fish||{})){const n=integer(v,0,999999);if(n>0){addFish(sB.fish,k,-n);addFish(sA.fish,k,n);}}
+   if(!authorizedA()||!authorizedB())throw error('session_changed');
    sA.v++;sB.v++;
    await db.query('UPDATE graal_economy SET state=$2::jsonb,updated_at=now() WHERE account_id=$1',[idA,JSON.stringify(sA)]);
    await db.query('UPDATE graal_economy SET state=$2::jsonb,updated_at=now() WHERE account_id=$1',[idB,JSON.stringify(sB)]);
+   if(!authorizedA()||!authorizedB())throw error('session_changed');
    await db.query('COMMIT');
    return {stateA:this.remember(idA,sA),stateB:this.remember(idB,sB)};
   }catch(e){await db.query('ROLLBACK').catch(()=>{});throw e;}finally{db.release();}

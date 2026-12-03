@@ -25,11 +25,11 @@ test('native client collects all colors and restores admin drops through the rea
  const P=new Map(),ACTIVE_ACC=new Map(),DROPS=new Map();
  const sendTo=(ws,m)=>{if(ws.readyState===1)ws.send(JSON.stringify(m));};
  const text=fs.readFileSync(path.join(__dirname,'server.js'),'utf8').replace(/\r\n/g,'\n');
- const start=text.indexOf('const economicSession='),end=text.indexOf('\n}\n',start)+2;
+ const start=text.indexOf('const economicSession='),requestStart=text.indexOf('async function economicRequest(',start),end=text.indexOf('\nasync function guildRequest(',requestStart);
  assert.ok(start>=0&&end>start);
  const defs=text.slice(text.indexOf('const groundBroadcast='),text.indexOf('\nsetInterval',text.indexOf('const groundBroadcast=')));
- const handlers=vm.runInNewContext(text.slice(start,end)+'\n'+defs+'\n({economicRequest,groundSnapshot});',{
-  economy,compactEconomyResult:require('./economy-wire'),ACTIVE_ACC,DROPS,P,sendTo,SP:{add:[]},spBroadcast:()=>{},Date,Set,
+ const handlers=vm.runInNewContext(text.slice(start,text.indexOf('\n',start))+'\n'+text.slice(requestStart,end)+'\n'+defs+'\n({economicRequest,groundSnapshot});',{
+  economy,compactEconomyResult:require('./economy-wire'),ACTIVE_ACC,DROPS,P,sendTo,SP:{add:[]},spBroadcast:()=>{},applyLooks:()=>{},Date,Set,
  });
  const pending=new Set();
  wss.on('connection',ws=>{

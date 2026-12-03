@@ -24,6 +24,20 @@ const { Pool } = require('pg');
 const compactEconomyResult = require('./economy-wire');
 
 const PORT = process.env.PORT || 3000;
+const mapCollision = require('./map-collision').create({mode:process.env.MAP_COLLISION_MODE || (fs.existsSync(path.join(__dirname,'map-collision.json.gz'))?'audit':'off'),send:(ws,msg)=>sendTo(ws,msg)});
+const mapVersionMode = process.env.MAP_VERSION_MODE || (process.env.MAP_COLLISION_MODE === 'enforce' ? 'enforce' : 'audit');
+const mapVersionHash = mapVersionMode === 'off' ? undefined : (mapCollision.data?.version || (fs.existsSync(path.join(__dirname,'map-collision.json.gz')) ? require('./map-collision').load().version : undefined));
+const mapVersion = require('./map-version').create({
+  mode: mapVersionMode === 'audit' && !mapVersionHash ? 'off' : mapVersionMode,
+  version:mapVersionHash,send:(ws,msg)=>sendTo(ws,msg)
+});
+const worldCombat = require('./world-combat').create({mode:process.env.WORLD_COMBAT_MODE || 'audit'});
+const stateWire=require('./state-wire');
+const movementGrid=require('./movement-grid');
+const accountSaveBatch=require('./account-save-batch');
+const deltaWire=stateWire.createTracker();
+const packetGuard = require('./packet-guard').create({mode:process.env.PACKET_GUARD_MODE || 'enforce'});
+const mapSpeed = require('./map-speed').create({mode:process.env.MAP_SPEED_MODE || 'audit',send:(ws,msg)=>sendTo(ws,msg)});
 const ADMIN = process.env.ADMIN_TOKEN || '';
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const CFG_FILE = path.join(DATA_DIR, 'graal-config.json');
@@ -261,20 +275,19 @@ async function initAccountsDB() {
   for (const row of r.rows) ensurePid(ACC[row.discord_id]); // contas antigas ganham ID em ordem de criação
   console.log('PostgreSQL: contas carregadas (Discord + visitantes):', r.rowCount);
 }
+let accFlushing=null;
 async function flushACC() {
-  accT = null; accSlow = false;
-  const ids = [...accDirty]; accDirty.clear();
-  for (const id of ids) {
-    const a = ACC[id]; if (!a) continue;
-    try { await pgPool.query(`INSERT INTO graal_accounts (discord_id,name,avatar,created_at,last_seen,data,pid,pid_code)
-      VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8) ON CONFLICT (discord_id) DO UPDATE SET
-      name=EXCLUDED.name, avatar=EXCLUDED.avatar, last_seen=EXCLUDED.last_seen, data=EXCLUDED.data, pid=COALESCE(graal_accounts.pid, EXCLUDED.pid), pid_code=COALESCE(graal_accounts.pid_code, EXCLUDED.pid_code)`,
-      [a.id, a.name, a.av, a.at, a.last, JSON.stringify(a.data || {}), ensurePid(a).pid, a.code]);
-      const pl = ACTIVE_ACC.get(id); if (pl) sendTo(pl.ws, { t: 'svok', at: Date.now() }); }
-    catch (e) { console.error('Falha ao salvar conta no PostgreSQL:', e.message); accDirty.add(id);
-      const pl = ACTIVE_ACC.get(id); if (pl) sendTo(pl.ws, { t: 'sverr', m: String(e.message).slice(0, 140) }); }
-  }
-  if (accDirty.size && !accT) accT = setTimeout(() => flushACC().catch(e => console.error(e)), 3000);
+  if(accT)clearTimeout(accT);accT=null;accSlow=false;
+  if(accFlushing){await accFlushing;return flushACC();}
+  const ids=[...accDirty];accDirty.clear();
+  if(!ids.length)return;
+  accFlushing=(async()=>{
+    const rows=[];
+    for(const id of ids){const a=ACC[id];if(a)rows.push([a.id,a.name,a.av,a.at,a.last,JSON.stringify(a.data||{}),ensurePid(a).pid,a.code]);}
+    const results=await accountSaveBatch.write(pgPool,rows);
+    for(const {id,error} of results){const pl=ACTIVE_ACC.get(id);if(error){accDirty.add(id);console.error('Falha ao salvar conta no PostgreSQL:',error.message);if(pl)sendTo(pl.ws,{t:'sverr',m:String(error.message).slice(0,140)});}else if(pl&&!accDirty.has(id))sendTo(pl.ws,{t:'svok',at:Date.now()});}
+  })();
+  try{await accFlushing;}catch(e){for(const id of ids)accDirty.add(id);throw e;}finally{accFlushing=null;if(accDirty.size&&!accT)accT=setTimeout(()=>flushACC().catch(e=>console.error(e)),3000);}
 }
 /* slow: mudança só de posição (acontece o tempo todo) -> grava no banco no máximo a cada ~12 s; qualquer outra mudança grava em 1 s */
 const saveACC = (id, slow) => { if (id) accDirty.add(String(id));
@@ -670,7 +683,7 @@ const srv = http.createServer((req, res) => {
     return res.end(JSON.stringify({ ok: true, sess: mkSession(e.id), name: ACC[e.id].name }));
   }
   if (url === '/auth/discord/callback' && req.method === 'GET') return discordCallback(req, res);
-  if (url === '/auth/logout') { const sid = sessionOf(req), pl = sid && ACTIVE_ACC.get(sid); if (pl) { if (pl.svTm) clearTimeout(pl.svTm); if (pl.svD) { applySv(pl, pl.svD); pl.svD = null } ACTIVE_ACC.delete(sid); pl.acc = null; sendTo(pl.ws, { t: 'out' }); setTimeout(() => { try { pl.ws.close() } catch (e) { } }, 200) } res.writeHead(302, { Location: '/?logout=1', 'Set-Cookie': [ck(req, 'gsid', '', 0), ck(req, 'gst', '', 0)], 'Cache-Control': 'no-store' }); return res.end() }
+  if (url === '/auth/logout') { const sid = sessionOf(req), pl = sid && ACTIVE_ACC.get(sid); if (pl) { if (pl.svTm) clearTimeout(pl.svTm); if (pl.svD) { applySv(pl, pl.svD); pl.svD = null } ACTIVE_ACC.delete(sid); pl.acc = null; sendTo(pl.ws, { t: 'out' }); setTimeout(() => { try { pl.ws.close(1008,"session ended") } catch (e) { } }, 200) } res.writeHead(302, { Location: '/?logout=1', 'Set-Cookie': [ck(req, 'gsid', '', 0), ck(req, 'gst', '', 0)], 'Cache-Control': 'no-store' }); return res.end() }
   if (url === '/api/acc' && req.method === 'GET') { // progresso da conta entregue ANTES do jogo começar (o navegador aplica antes de carregar o jogo)
     const id = sessionOf(req), a = id && ACC[id];
     if (a) { res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); return res.end(JSON.stringify({ on: true, id: a.id, pid: pidOf(a), data: accountData(a.data || {},economy.peek(a.id)) })) }
@@ -940,7 +953,13 @@ function applySv(p, d) { // grava na conta o progresso enviado pelo navegador
   if (n > ACC_MAX) { console.error('Save da conta ' + a.id + ' ignorado: grande demais (' + n + ' > ' + ACC_MAX + ')'); return }
   if (out.graal_nick !== undefined) out.graal_nick = out.graal_nick.slice(0, 12);
   if (!Object.keys(out).length) return;
-  if (out.graal_pos_v1 !== undefined && (p.football || p.ctf || out.graal_pos_v1.length > 400)) delete out.graal_pos_v1; // posição é um JSON minúsculo
+  if (out.graal_pos_v1 !== undefined && (p.football || p.ctf || p.spar || out.graal_pos_v1.length > 400)) delete out.graal_pos_v1;
+  // Saving must never let a forged client position become an accepted login location.
+  if(out.graal_pos_v1!==undefined&&typeof mapCollision!=='undefined'&&mapCollision.active&&process.env.MAP_COLLISION_MODE==='enforce'){
+    if(!p.ok||!Number.isFinite(p.x)||!Number.isFinite(p.y))delete out.graal_pos_v1;
+    else if(p.in&&p.il)out.graal_pos_v1=JSON.stringify({x:p.il.x,y:p.il.y,l:'i',f:p.il.f,r:{x:p.x,y:p.y}});
+    else out.graal_pos_v1=JSON.stringify({x:p.x,y:p.y,l:'w',f:(/(Up|Down|Left|Right)$/.exec(p.an||'')||[])[1]||'Down'});
+  } // posição é um JSON minúsculo
   const slow = Object.keys(out).every(k => k === 'graal_pos_v1');
   p.svT = Date.now(); a.data = Object.assign(a.data || {}, protectSave(out,accountData(a.data||{},economy.peek(a.id)))); a.last = p.svT; saveACC(a.id, slow);
 }
@@ -1067,6 +1086,60 @@ const others = (id, msg) => wss.clients.forEach(c => { if (c.pid !== id) sendTo(
 const sparSpace = p => p.spar && !p.sparPublic ? String(p.spar) : '';
 const sameVisibleSpace = (p, q) => !!q && ((sparSpace(p) === sparSpace(q) && String(p.football || '') === String(q.football || '') && String(p.ctf || '') === String(q.ctf || '') && !!p.in === !!q.in) || basketball.sees(p, q)); // plateia do ginásio e jogadores da partida de basquete em destaque se enxergam (uma linha só: os testes de integração extraem esta linha do server.js)
 const othersSame = (p, msg) => wss.clients.forEach(c => { if (c.pid !== p.id && sameVisibleSpace(p, P.get(c.pid))) sendTo(c, msg) });
+// Only movement is distance-filtered; combat, chat, equipment and the complete roster remain intact.
+const pendingMovement=new Set();
+const legacyMovementClients=new Set();
+const movementVisible=(p,q,c)=>{
+  if(!sameVisibleSpace(p,q)||p.id===q.id)return false;
+  if(q.nearbyUpdates&&q.ok&&!p.spar&&!q.spar&&!p.football&&!q.football&&!p.ctf&&!q.ctf&&!basketball.sees(p,q)){
+    const dx=(p.in?p.ix:p.x)-(q.in?q.ix:q.x),dy=(p.in?p.iy:p.y)-(q.in?q.iy:q.y);
+    if(Math.abs(dx)>1536||Math.abs(dy)>1536||c.bufferedAmount>128*1024)return false;
+  }
+  return true;
+};
+const movementBroadcast = (p, msg) => {
+  pendingMovement.add(p.id);
+  const recipients=typeof legacyMovementClients!=='undefined'?legacyMovementClients:wss.clients;
+  if(!recipients.size)return;
+  let packet=msg;
+  recipients.forEach(c => {
+    const q=P.get(c.pid);
+    if(q&&!q.movementBatch&&movementVisible(p,q,c)){
+      if(!packet)packet=JSON.stringify({t:'pu',p:pstate(p)});
+      sendTo(c,packet);
+    }
+  });
+};
+// At 20 Hz combine the latest nearby states into one packet per recipient.
+// Reliable non-movement messages are still delivered immediately.
+setInterval(()=>{
+  if(!pendingMovement.size)return;
+  const targets=[];let needObject=false,needCompact=false,needDelta=false;
+  for(const c of wss.clients){
+    const q=P.get(c.pid);
+    if(!q?.movementBatch||!q.ok||c.readyState!==1||c.bufferedAmount>128*1024)continue;
+    targets.push([c,q]);
+    if(q.deltaStates&&typeof deltaWire!=='undefined')needDelta=true;
+    else if(q.compactStates&&typeof stateWire!=='undefined')needCompact=true;
+    else needObject=true;
+  }
+  const moved=[...pendingMovement].map(id=>P.get(id)).filter(p=>p&&p.ok&&!p.hid).map(p=>{const row=pstate(p);return [p,needObject?JSON.stringify(row):null,needCompact?JSON.stringify(stateWire.state(row)):null,needDelta?deltaWire.movement(row):null]});
+  pendingMovement.clear();
+  const ordinary=p=>!p.spar&&!p.football&&!p.ctf&&!(basketball.has?.(p)||basketball.watches?.(p));
+  const candidates=typeof movementGrid!=='undefined'?movementGrid.create(moved,ordinary):()=>moved;
+  for(const [c,q] of targets){
+    const nearby=[];
+    const differential=q.deltaStates&&typeof deltaWire!=='undefined';
+    const base=differential&&q.deltaEpoch===deltaWire.epoch?deltaWire.epoch:0;
+    for(const [p,state,compact,diff] of candidates(q)){
+      if(!movementVisible(p,q,c))continue;
+      if(differential&&diff)nearby.push(base&&q.deltaIds?.has(p.id)&&diff.delta?diff.delta:diff.full);
+      else nearby.push(q.compactStates&&compact?compact:state);
+    }
+    if(nearby.length)sendTo(c,'{"t":"mv_batch",'+(differential?'"fmt":2,"base":'+base+',':q.compactStates&&typeof stateWire!=='undefined'?'"fmt":1,':'')+'"p":['+nearby.join(',')+']}');
+  }
+},50).unref();
+
 const SPAR_QUEUE = [];
 const SPAR_MATCHES = new Map();
 const SPAR_PENDING = new Map();
@@ -1271,11 +1344,13 @@ function setHidden(p, h, sp) {
 const onlineList = () => [...P.values()].filter(q => q.ok).sort((a, b) => a.id - b.id).map(q => ({ id: q.id, nm: String(q.nm || '?'), r: q.role | 0, lv: q.lv | 0, hid: q.hid ? 1 : 0, sp: q.spec ? 1 : 0, mu: q.muted ? 1 : 0, dc: q.acc && !GID_RE.test(q.acc) ? 1 : 0 }));
 
 wss.on('connection', (ws, req) => {
-  const id = nid++; ws.pid = id; ws.isAlive = true; ws.pingMs = 0; ws.on('pong', () => { ws.isAlive = true; if (ws.pingAt) ws.pingMs = Math.max(0, Date.now() - ws.pingAt) });
+  if (!mapVersion.acceptConnection(ws,req)) return;
+  const id = nid++; if(ws._socket&&typeof ws._socket.setNoDelay==='function')ws._socket.setNoDelay(true); ws.pid = id; ws.isAlive = true; ws.pingMs = 0; ws.on('pong', () => { ws.isAlive = true; if (ws.pingAt) ws.pingMs = Math.max(0, Date.now() - ws.pingAt) });
   const p = { id, ws, x: 0, y: 0, nm: '?', an: 'Idle_Down', al: 1, b: 0, h: 0, s: 0, sw: 0, ok: 0, bs: null, hs: null, c: null, e: null, lastChat: 0, bT: 0, bN: 0, svT: 0, acc: null,
     role: 0, uh: null, muted: 0, authFails: 0, cmdT: 0, spT: 0 };
   P.set(id, p);
-  sendTo(ws, { t: 'id', id, v: 3, economy: 1, ground_drops: 1, item_drops: 1, zelda_harvest: 1, zelda_monsters: 1, fishing: 1, ctf:1, rune_clash:1, fishing_range:fishing.maxCastDistance });
+  if(typeof legacyMovementClients!=='undefined')legacyMovementClients.add(ws);
+  sendTo(ws, { t: 'id', id, v: 3, net_revision: 3, economy: 1, ground_drops: 1, item_drops: 1, zelda_harvest: 1, zelda_monsters: 1, fishing: 1, ctf:1, rune_clash:1, fishing_range:fishing.maxCastDistance });
   if (HOST) sendTo(ws, { t: 'host', v: 0 }); // já existe anfitrião: este cliente só copia os monstros
   sendTo(ws, spAll()); // spawns de monstros (iguais para todos)
   sendTo(ws, npAll()); // NPCs vendedores (iguais para todos)
@@ -1290,7 +1365,7 @@ wss.on('connection', (ws, req) => {
     if (o.pi) sendTo(ws, Object.assign({ t: 'pi', id: o.id }, o.pi));
   }
 
-  const hiT = setTimeout(() => { if (!p.uh && ws.readyState === 1) { sendTo(ws, { t: 'kick', r: 'Recarregue a página (F5) para entrar no jogo.' }); setTimeout(() => ws.close(), 100) } }, 8000);
+  const hiT = setTimeout(() => { if (!p.uh && ws.readyState === 1) { sendTo(ws, { t: 'kick', r: 'Recarregue a página (F5) para entrar no jogo.' }); setTimeout(() => ws.close(1008,"session ended"), 100) } }, 8000);
   ws.on('close', () => clearTimeout(hiT));
   const setRole = r => { p.role = r; sendTo(ws, { t: 'role', r }); if (r >= 1) { sendTo(ws, { t: 'adm', pfn: pfCount(), cfg: punCfg() }); if (!p.cfgTk) p.cfgTk = crypto.randomBytes(24).toString('hex'); sendTo(ws, { t: 'cfgtk', k: p.cfgTk }) } else p.cfgTk = null /* ticket de salvar mapa/tilesets: só quem tem cargo, vale enquanto conectado */ };
   const note = x => sendTo(ws, { t: 'adm', note: x });
@@ -1300,18 +1375,18 @@ wss.on('connection', (ws, req) => {
 
   { // mesmo aparelho (cookie ggid) já online com OUTRA identidade (ex.: acabou de sair da conta Discord): remove o antigo na hora, sem esperar o fechamento do socket
     const dev = guestOf(req);
-    if (dev) { p.dev = dev; for (const o of [...P.values()]) if (o !== p && o.dev === dev) { sendTo(o.ws, { t: 'dup' }); setTimeout(() => { try { o.ws.close() } catch (e) { } }, 100); football.disconnect(o.id); basketball.disconnect(o.id); ctf.disconnect(o.id); runeClash.disconnect(o.id); parties.disconnect(o.id); P.delete(o.id); others(o.id, { t: 'l', id: o.id }) } }
+    if (dev) { p.dev = dev; for (const o of [...P.values()]) if (o !== p && o.dev === dev) { sendTo(o.ws, { t: 'dup' }); setTimeout(() => { try { o.ws.close(1008,"session ended") } catch (e) { } }, 100); football.disconnect(o.id); basketball.disconnect(o.id); ctf.disconnect(o.id); runeClash.disconnect(o.id); parties.disconnect(o.id); P.delete(o.id); others(o.id, { t: 'l', id: o.id }) } }
   }
   { // conectou com a sessão do Discord: a identidade (bans/admins) passa a ser a conta, e o progresso vem do servidor
     const sid = sessionOf(req);
     if (sid) {
       p.acc = sid; p.uh = sha('discord:' + sid);
       const ku = KICKED.get(p.uh), bn = banOf(p.uh);
-      if (bn) { sendTo(ws, { t: 'kick', r: banMsg(bn) }); setTimeout(() => ws.close(), 100) }
-      else if (ku && ku > Date.now()) { sendTo(ws, { t: 'kick', r: 'Você foi expulso do servidor. Volte em ' + fmtDur(ku - Date.now()) + '.' }); setTimeout(() => ws.close(), 100) }
+      if (bn) { sendTo(ws, { t: 'kick', r: banMsg(bn) }); setTimeout(() => ws.close(1008,"session ended"), 100) }
+      else if (ku && ku > Date.now()) { sendTo(ws, { t: 'kick', r: 'Você foi expulso do servidor. Volte em ' + fmtDur(ku - Date.now()) + '.' }); setTimeout(() => ws.close(1008,"session ended"), 100) }
       else {
         KICKED.delete(p.uh);
-        for (const o of P.values()) if (o !== p && o.acc === sid) { o.acc = null; sendTo(o.ws, { t: 'kick', r: 'Sua conta entrou em outro lugar.' }); setTimeout(() => o.ws.close(), 100) }
+        for (const o of P.values()) if (o !== p && o.acc === sid) { o.acc = null; sendTo(o.ws, { t: 'kick', r: 'Sua conta entrou em outro lugar.' }); setTimeout(() => o.ws.close(1008,"session ended"), 100) }
         ACTIVE_ACC.set(sid, p);
         setRole(AD.owners[p.uh] ? 2 : AD.admins[p.uh] ? 1 : 0);
         sendTo(ws, accMsg(ACC[sid]));
@@ -1320,7 +1395,7 @@ wss.on('connection', (ws, req) => {
       const gid = guestOf(req); // visitante: conta salva no servidor; admin/ban continuam presos ao uid do navegador (definido no 'hi')
       if (gid) {
         const a = ensureGuest(gid); a.last = Date.now(); p.gid = gid; p.acc = gid;
-        for (const o of P.values()) if (o !== p && o.acc === gid) { o.acc = null; sendTo(o.ws, { t: 'kick', r: 'Sua conta entrou em outro lugar.' }); setTimeout(() => { try { o.ws.close() } catch (e) { } }, 100) }
+        for (const o of P.values()) if (o !== p && o.acc === gid) { o.acc = null; sendTo(o.ws, { t: 'kick', r: 'Sua conta entrou em outro lugar.' }); setTimeout(() => { try { o.ws.close(1008,"session ended") } catch (e) { } }, 100) }
         ACTIVE_ACC.set(gid, p);
         sendTo(ws, accMsg(a));
       }
@@ -1328,8 +1403,11 @@ wss.on('connection', (ws, req) => {
   }
 
   ws.on('message', d => {
+    if (typeof packetGuard !== 'undefined' && !packetGuard.admit(p,d.length)) return;
     let m; try { m = JSON.parse(d) } catch (e) { return }
     if (!m || typeof m !== 'object') return;
+    if (typeof packetGuard !== 'undefined' && !packetGuard.valid(m)) return;
+    if (typeof mapVersion !== 'undefined' && !mapVersion.acceptPacket(p,m)) return;
     if(m.t==='zm'){if(d.length<=128&&inZeldaHarvest(p)&&Date.now()-(p.zmSyncAt||0)>1000){p.zmSyncAt=Date.now();zeldaMonsters.updateSpawns(SP.add,SP.rem);sendTo(ws,{t:'zm',a:zeldaMonsters.snapshot()});}return;}
     if(m.t==='zh'){if(d.length<=128&&inZeldaHarvest(p)&&Date.now()-(p.zhSyncAt||0)>1000){p.zhSyncAt=Date.now();sendTo(ws,{t:'zh',snapshot:1,a:zeldaHarvest.snapshot()});}return;}
     if(typeof runeClash !== 'undefined' && String(p.ctf||'').startsWith('rc-') && !['rc','lag','chat','ch','pm','fr','hi','auth','sv','ping','eco'].includes(m.t))return;
@@ -1344,12 +1422,17 @@ wss.on('connection', (ws, req) => {
     }
     if (m.t === 'hi') {
       p.economyClient=m.economy===1;
-      if(!p.economyClient){sendTo(ws,{t:'kick',r:'Atualize o jogo ou recarregue a página para usar as compras e recompensas validadas.'});setTimeout(()=>ws.close(),100);return;}
+      if(!p.economyClient){sendTo(ws,{t:'kick',r:'Atualize o jogo ou recarregue a página para usar as compras e recompensas validadas.'});setTimeout(()=>ws.close(1008,"session ended"),100);return;}
       if(p.capabilitiesReady)return;
       if(!p.uh&&(typeof m.uid!=='string'||!/^[a-f0-9]{32}$/.test(m.uid)))return;
       p.groundDrops=m.ground_drops===1;
       p.itemDrops=p.groundDrops&&m.item_drops===1;
       p.fishingClient=m.fishing===1;
+      p.nearbyUpdates=m.nearby_updates===1;
+      p.movementBatch=m.movement_batch===1;
+      p.compactStates=m.compact_state===1&&p.movementBatch;
+      p.deltaStates=p.compactStates&&m.delta_state===1;p.deltaEpoch=0;p.deltaIds=null;
+      if(typeof legacyMovementClients!=='undefined'){if(p.movementBatch)legacyMovementClients.delete(ws);else legacyMovementClients.add(ws);}
       p.capabilitiesReady=true;
       refreshGuild(p).catch(()=>{});
       if(p.groundDrops)groundSnapshot(p);
@@ -1357,10 +1440,10 @@ wss.on('connection', (ws, req) => {
       // Feature negotiation applies to signed accounts too; only guest identity needs hashing.
       if(p.uh)return;
       p.uh=sha(m.uid);
-      for (const o of P.values()) if (o !== p && o.uh === p.uh && !o.acc) { sendTo(o.ws, { t: 'dup' }); setTimeout(() => { try { o.ws.close() } catch (e) { } }, 100); football.disconnect(o.id); basketball.disconnect(o.id); ctf.disconnect(o.id); runeClash.disconnect(o.id); parties.disconnect(o.id); P.delete(o.id); others(o.id, { t: 'l', id: o.id }) } // mesmo navegador já online como visitante: remove o antigo
-      const bn = banOf(p.uh); if (bn) { sendTo(ws, { t: 'kick', r: banMsg(bn) }); setTimeout(() => ws.close(), 100); return }
+      for (const o of P.values()) if (o !== p && o.uh === p.uh && !o.acc) { sendTo(o.ws, { t: 'dup' }); setTimeout(() => { try { o.ws.close(1008,"session ended") } catch (e) { } }, 100); football.disconnect(o.id); basketball.disconnect(o.id); ctf.disconnect(o.id); runeClash.disconnect(o.id); parties.disconnect(o.id); P.delete(o.id); others(o.id, { t: 'l', id: o.id }) } // mesmo navegador já online como visitante: remove o antigo
+      const bn = banOf(p.uh); if (bn) { sendTo(ws, { t: 'kick', r: banMsg(bn) }); setTimeout(() => ws.close(1008,"session ended"), 100); return }
       const ku = KICKED.get(p.uh);
-      if (ku && ku > Date.now()) { sendTo(ws, { t: 'kick', r: 'Você foi expulso do servidor. Volte em ' + fmtDur(ku - Date.now()) + '.' }); setTimeout(() => ws.close(), 100); return }
+      if (ku && ku > Date.now()) { sendTo(ws, { t: 'kick', r: 'Você foi expulso do servidor. Volte em ' + fmtDur(ku - Date.now()) + '.' }); setTimeout(() => ws.close(1008,"session ended"), 100); return }
       KICKED.delete(p.uh);
       if (p.role < 2) setRole(AD.admins[p.uh] ? 1 : 0);
       return;
@@ -1458,7 +1541,7 @@ wss.on('connection', (ws, req) => {
         lists(); note('Cargo de admin removido.'); return }
       if (!tg) return note('Jogador não encontrado.');
       if (c === 'tp') { if (tg === p) return; sendTo(ws, { t: 'cmd', c: 'tp', x: tg.x, y: tg.y }); return }
-      if (c === 'heal') { sendTo(tg.ws, { t: 'cmd', c: 'heal' }); note('Curou ' + nameOf(tg)); return }
+      if (c === 'heal') { if(typeof worldCombat!=='undefined'&&worldCombat.enforce&&tg.hp>0)tg.hp=tg.hm; sendTo(tg.ws, { t: 'cmd', c: 'heal' }); note('Curou ' + nameOf(tg)); return }
       if (c === 'gl') { const target=tg.acc; economy.credit(target,num(m.v,1,100000)|0,crypto.randomBytes(16).toString('hex'),()=>economicSession(p)&&p.role>=1&&tg.acc===target&&economicSession(tg)).then(result=>{sendTo(tg.ws,{t:'eco',account:target,op:'credit',ok:true,...result});note('Glims enviados para '+nameOf(tg));}).catch(()=>note('Não foi possível salvar os Glims.')); return }
       if (c === 'lvl') { const target=tg.acc,amount=num(m.v,1,50)|0;economy.transact(target,crypto.randomBytes(16).toString('hex'),'admin-level:'+amount,state=>{state.lvl=Math.min(999,state.lvl+amount);},()=>economicSession(p)&&p.role>=1&&tg.acc===target&&economicSession(tg)).then(result=>{sendTo(tg.ws,{t:'eco',account:target,op:'level',ok:true,...result});note('Níveis enviados para '+nameOf(tg));}).catch(()=>note('Não foi possível salvar os níveis.')); return }
       if (c === 'mobs') { sendTo(tg.ws, { t: 'cmd', c: 'mobs' }); note('Monstros de ' + nameOf(tg) + ' renasceram'); return }
@@ -1468,19 +1551,19 @@ wss.on('connection', (ws, req) => {
         AD.admins[tg.uh] = { nm: nameOf(tg), at: Date.now() }; saveAD(); tg.role = 1; sendTo(tg.ws, { t: 'role', r: 1 }); if (!tg.cfgTk) tg.cfgTk = crypto.randomBytes(24).toString('hex'); sendTo(tg.ws, { t: 'cfgtk', k: tg.cfgTk }); // admin recém-promovido já pode salvar o mapa, sem reconectar
         sendTo(tg.ws, { t: 'adm', note: 'Você virou ADMIN.' }); note(nameOf(tg) + ' agora é admin.'); return }
       if (!can(tg)) return note('Você não pode fazer isso com esse jogador.');
-      if (c === 'bringto') { sendTo(tg.ws, { t: 'cmd', c: 'tp', x: p.x, y: p.y }); return }
+      if (c === 'bringto') { tg.mapTeleport={x:p.x,y:p.y,until:Date.now()+5000}; sendTo(tg.ws, { t: 'cmd', c: 'tp', x: p.x, y: p.y }); return }
       if (c === 'mute') { tg.muted = tg.muted ? 0 : 1; note(nameOf(tg) + (tg.muted ? ' silenciado.' : ' pode falar de novo.')); return }
       if (c === 'kick') {
         const ms = (m.min !== undefined ? cleanMin(m.min, kickMin()) : kickMin()) * 60000; // m.min = minutos escolhidos na hora; sem ele vale o padrão do painel
         if (tg.uh && ms) KICKED.set(tg.uh, Date.now() + ms);
         sendTo(tg.ws, { t: 'kick', r: 'Você foi expulso por um admin.' + (ms ? ' Só poderá voltar em ' + fmtDur(ms) + '.' : '') });
-        setTimeout(() => tg.ws.close(), 100); note(nameOf(tg) + ' expulso' + (ms ? ' por ' + fmtDur(ms) : ' (pode voltar já)') + '.'); return }
+        setTimeout(() => tg.ws.close(1008,"session ended"), 100); note(nameOf(tg) + ' expulso' + (ms ? ' por ' + fmtDur(ms) : ' (pode voltar já)') + '.'); return }
       if (c === 'ban') {
         if (!owner) return;
         if (!tg.uh) return note('Sem identidade para banir (cliente desatualizado). Use Expulsar.');
         const mn = m.min !== undefined ? cleanMin(m.min, banMin()) : banMin(); // 0 = permanente
         AD.bans[tg.uh] = { nm: nameOf(tg), at: Date.now(), until: mn ? Date.now() + mn * 60000 : 0 }; saveAD();
-        sendTo(tg.ws, { t: 'kick', r: 'Você foi banido deste servidor' + (mn ? ' por ' + fmtDur(mn * 60000) : '') + '.' }); setTimeout(() => tg.ws.close(), 100);
+        sendTo(tg.ws, { t: 'kick', r: 'Você foi banido deste servidor' + (mn ? ' por ' + fmtDur(mn * 60000) : '') + '.' }); setTimeout(() => tg.ws.close(1008,"session ended"), 100);
         note(nameOf(tg) + ' banido' + (mn ? ' por ' + fmtDur(mn * 60000) : ' (permanente)') + '.'); return }
       return;
     }
@@ -1585,9 +1668,19 @@ wss.on('connection', (ws, req) => {
         q.hp = Math.max(0, q.hp - SPAR_HIT_DAMAGE);
         q.sparHitUntil = now + PLAYER_HIT_INV_MS;
       }
-      if (!p.spar && Number(m.d) > 0) pvp.hit(p, q);
-      q.phFrom = id; q.phT = now;
-      sendTo(q.ws, { t: 'ph', from: id, d: p.spar ? SPAR_HIT_DAMAGE : num(m.d, 0, 2000) });
+      let worldDamage=num(m.d,0,2000), serverHit=false;
+      if (!p.spar) {
+        if (!economicSession(p) || !economicSession(q) || !p.ok || !q.ok || p.hp<=0 || q.hp<=0 || balloonAloft(p) || q.ctf || m.d<=0 || now<(q.worldHitUntil||0)) return;
+        q.worldHitUntil=now+PLAYER_HIT_INV_MS;
+        if(typeof worldCombat!=='undefined'&&worldCombat.active){
+          const attackState=economy.peek(p.acc),victimState=economy.peek(q.acc);
+          if(attackState&&victimState){worldDamage=worldCombat.damage(p,attackState,worldDamage);serverHit=worldCombat.hit(q,worldDamage);}
+        }
+        pvp.hit(p,q);
+      }
+      q.phFrom = serverHit?0:id; q.phT = now;
+      sendTo(q.ws, { t: 'ph', from: id, d: p.spar ? SPAR_HIT_DAMAGE : worldDamage });
+      if(serverHit&&q.hp===0){q.diedAt=now;q.phFrom=0;sendTo(p.ws,{t:'pk',id:q.id,nm:q.nm});}
       if (p.spar && q.hp === 0) {
         sendTo(p.ws, { t: 'pk', id: q.id, nm: q.nm });
         finishSpar(p.spar, id, 'finished');
@@ -1607,12 +1700,33 @@ wss.on('connection', (ws, req) => {
       if (d.length > 300 || !p.ok) return;
       const x = Math.round(+m.x), y = Math.round(+m.y), r = m.r && Number.isFinite(+m.r.x) && Number.isFinite(+m.r.y) ? { x: Math.round(+m.r.x), y: Math.round(+m.r.y) } : null;
       if (!Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 1e6 || Math.abs(y) > 1e6) return;
-      p.il = { x, y, f: /^(Up|Down|Left|Right)$/.test(m.f) ? m.f : 'Down', r }; return;
+      if (typeof mapCollision !== "undefined" && !mapCollision.checkInteriorSave(p,m)) return;
+      p.il = { x, y, f: /^(Up|Down|Left|Right)$/.test(m.f) ? m.f : 'Down', r: typeof mapCollision !== "undefined" && mapCollision.active && p.in ? {x:p.x,y:p.y} : r }; return;
     }
     if (m.t === 'lag') { sendTo(ws, { t: 'lag', ms: Math.round(ws.pingMs || 0) }); return; }
     if (m.t === 'u') {
       if (p.football || p.ctf) return; // No futebol, posição e velocidade vêm da simulação do servidor.
       if (d.length > 400) return;
+      // Legacy extracted-handler fixtures omit this production service.
+      if (typeof mapCollision !== 'undefined' && mapCollision.active) {
+        const flight=balloonMode(p,m);
+        const exempt=!!(p.spar||p.sparPending||basketball.has(p)||runeClash.has(p)||(m.in!=1&&((flight===1&&m.ba)||(flight===2))));
+        const near=(x,y)=>Number.isFinite(+m.x)&&Number.isFinite(+m.y)&&Math.hypot(+m.x-x,+m.y-y)<=12;
+        const towerDefs=[...territories.states.values()].map(v=>v.def);
+        const territoryWarp=m.in!=1&&p.ok&&(p.in||Math.hypot(+m.x-p.x,+m.y-p.y)>96)&&towerDefs.some(def=>{const landing=mapCollision.territoryLanding(def);return landing&&near(landing[0],landing[1]);});
+        const respawnWarp=m.in!=1&&near(6704,17104); // existing respawn and /unstuck both return to the public starting point
+        const adminWarp=m.in!=1&&p.mapTeleport&&Date.now()<p.mapTeleport.until&&near(p.mapTeleport.x,p.mapTeleport.y);
+        if (!mapCollision.checkUpdate(p,m,exempt,!!(territoryWarp||respawnWarp||adminWarp),towerDefs)) return;
+        if(typeof mapSpeed!=='undefined'&&mapSpeed.active){
+          const distant=Math.hypot(+m.x-p.x,+m.y-p.y)>96;
+          const previousZone=p.in&&mapCollision.data.travel.find(z=>p.ix>=z.x&&p.ix<z.x+z.w*8&&p.iy>=z.y&&p.iy<z.y+z.h*8);
+          const nextZone=m.in==1&&mapCollision.data.travel.find(z=>+m.ix>=z.x&&+m.ix<z.x+z.w*8&&+m.iy>=z.y&&+m.iy<z.y+z.h*8);
+          const zoneChange=p.in&&m.in==1&&previousZone&&nextZone&&previousZone.id!==nextZone.id;
+          const warp=adminWarp||zoneChange||((territoryWarp||respawnWarp)&&(p.in||distant));
+          if(!mapSpeed.update(p,m,{exempt,warp,mounted:!!m.mt&&!!economy.peek(p.acc)?.mount}))return;
+        }
+        if(adminWarp)p.mapTeleport=null;
+      }
       /* v16 — dentro de casa o cliente continua mandando 'u': x,y = a PORTA (clientes antigos veem o jogador parado nela), in:1 + ix,iy = posição real no interior, ia = animação.
          Quem também está dentro desenha o jogador andando de verdade; quem está fora não o vê (ele "entrou"). */
       if (m.in == 1 && Number.isFinite(+m.ix) && Number.isFinite(+m.iy) && Math.abs(+m.ix) <= 1e6 && Math.abs(+m.iy) <= 1e6) {
@@ -1623,13 +1737,17 @@ wss.on('connection', (ws, req) => {
       p.tw = p.in && typeof m.tw === 'string' && /^[A-Za-z0-9_]{1,32}$/.test(m.tw) ? m.tw : ''; // dentro da torre de um território (id): territories.js aceita esse caso
       p.x = num(m.x, -1e6, 1e6); p.y = num(m.y, -1e6, 1e6); p.nm = String(m.nm || '?').slice(0, 12);
       p.an = normAn(m.an); p.al = m.al == 1 ? 1 : .4;
+      if(!p.spar&&m.lv!=null&&typeof worldCombat!=='undefined'&&worldCombat.active){
+        const health=worldCombat.report(p,economy.peek(p.acc),num(m.hp,0,99999)|0,num(m.hm,0,99999)|0);
+        if(worldCombat.enforce){m.hp=health.hp;m.hm=health.hm;}
+      }
       if(!p.spar&&m.hp===0&&!p.diedAt)p.diedAt=Date.now();
       if(!p.spar&&p.hp===0&&m.hp>0&&p.diedAt&&Date.now()-p.diedAt>=4000&&economicSession(p)){
         const account=p.acc,death=p.diedAt;p.diedAt=0;
         economy.transact(account,crypto.createHash('sha256').update(account+':respawn:'+death).digest('hex').slice(0,32),'respawn',state=>{state.b=Math.max(state.b,10);state.a=Math.max(state.a,20);},()=>p.acc===account&&economicSession(p)).then(result=>sendTo(ws,{t:'eco',account,op:'refill',ok:true,...result})).catch(()=>{});
       }
-      if (m.lv != null) { p.lv = num(m.lv, 1, 999) | 0; if (!p.spar) { p.hp = num(m.hp, 0, 99999) | 0; p.hm = num(m.hm, 0, 99999) | 0; } p.kl = num(m.kl, 0, 1e9) | 0 }
-      p.b = num(m.b, 0, 999) | 0; p.h = num(m.h, 0, 999) | 0; p.s = p.role > 0 ? Math.round(num(m.s, 0.3, 1) * 100) / 100 : 0.6; /* tamanho do personagem (30%-100%): só admin/dono pode mudar; os outros ficam no padrão 60% */ p.sw = m.sw ? 1 : 0; p.mt = num(m.mt, 0, 9) | 0; p.bl = balloonMode(p, m); p.bp = p.bl === 2 ? (m.bp | 0) : -1; p.ba = p.bl === 1 && m.ba ? 1 : 0; p.bw = p.bl === 1 && m.bw ? 1 : 0; p.bx = p.bw ? num(m.bx, -1e6, 1e6) : 0; p.by = p.bw ? num(m.by, -1e6, 1e6) : 0; /* dono andando pelo cesto: o balao fica em bx,by */ /* ba: piloto em voo alto (1) ou com o balão no chão (0) */ /* balão: 1 piloto (precisa ter comprado) · 2 passageiro de um piloto válido */ /* 0 a pé · skin da montaria + 1 */ p.ct = typeof m.ct === 'number' && isFinite(m.ct) ? m.ct : undefined; p.cy = m.cy === 1 || m.cy === 2 ? m.cy : num(m.cy, 0, 99999) >= 10 ? num(m.cy, 0, 99999) | 0 : 0; p.ac = m.ac ? 1 : 0; p.hb = m.hb ? 1 : 0; /* espada especial: 1 = nas costas, 0 = na mão */ p.heavySword = typeof m.hs === 'string' && /^[A-Za-z0-9_]{1,24}$/.test(m.hs) ? m.hs : ''; /* espada especial equipada (id) */ p.hw = m.hw ? 1 : 0; /* golpe de espada especial em andamento */ p.fl = m.fl ? 1 : 0; p.ak = num(m.ak, 0, 1e9) | 0; p.ad = num(m.ad, 50, 1000) | 0; p.uT = Date.now(); if (!p.ok) { p.ok = 1; electHost() } else p.ok = 1; dungeon.correct(p); if (!p.hid) othersSame(p, JSON.stringify({ t: 'pu', p: pstate(p) }));
+      if (m.lv != null) { p.lv = num(m.lv, 1, 999) | 0; if (!p.spar) { p.hp = num(m.hp, 0, 99999) | 0; p.hm = num(m.hm, 0, 99999) | 0; } p.kl = num(m.kl, 0, 1e9) | 0; const canonical=economy.peek(p.acc); if(canonical){p.lv=canonical.lvl;p.kl=canonical.kills;} }
+      p.b = num(m.b, 0, 999) | 0; p.h = num(m.h, 0, 999) | 0; p.s = p.role > 0 ? Math.round(num(m.s, 0.3, 1) * 100) / 100 : 0.6; /* tamanho do personagem (30%-100%): só admin/dono pode mudar; os outros ficam no padrão 60% */ p.sw = m.sw ? 1 : 0; p.mt = num(m.mt, 0, 9) | 0; p.bl = balloonMode(p, m); p.bp = p.bl === 2 ? (m.bp | 0) : -1; p.ba = p.bl === 1 && m.ba ? 1 : 0; p.bw = p.bl === 1 && m.bw ? 1 : 0; p.bx = p.bw ? num(m.bx, -1e6, 1e6) : 0; p.by = p.bw ? num(m.by, -1e6, 1e6) : 0; /* dono andando pelo cesto: o balao fica em bx,by */ /* ba: piloto em voo alto (1) ou com o balão no chão (0) */ /* balão: 1 piloto (precisa ter comprado) · 2 passageiro de um piloto válido */ /* 0 a pé · skin da montaria + 1 */ p.ct = typeof m.ct === 'number' && isFinite(m.ct) ? m.ct : undefined; p.cy = m.cy === 1 || m.cy === 2 ? m.cy : num(m.cy, 0, 99999) >= 10 ? num(m.cy, 0, 99999) | 0 : 0; p.ac = m.ac ? 1 : 0; p.hb = m.hb ? 1 : 0; /* espada especial: 1 = nas costas, 0 = na mão */ p.heavySword = typeof m.hs === 'string' && /^[A-Za-z0-9_]{1,24}$/.test(m.hs) ? m.hs : ''; /* espada especial equipada (id) */ p.hw = m.hw ? 1 : 0; /* golpe de espada especial em andamento */ p.fl = m.fl ? 1 : 0; p.ak = num(m.ak, 0, 1e9) | 0; p.ad = num(m.ad, 50, 1000) | 0; p.uT = Date.now(); if (!p.ok) { p.ok = 1; electHost() } else p.ok = 1; dungeon.correct(p); if (!p.hid) (typeof movementBroadcast==='function'?movementBroadcast(p):othersSame(p, JSON.stringify({ t: 'pu', p: pstate(p) })));
     } else if (m.t === 'k') {
       // Only the transactional account inventory authorizes uploaded PNGs.
       applyLooks(p,economy.peek(p.acc));
@@ -1641,6 +1759,7 @@ wss.on('connection', (ws, req) => {
       p.e = { h: m.e.h, s: m.e.s, d: m.e.d, hat: economy.peek(p.acc)?.hats.includes(m.e.hat) ? m.e.hat : '' };
       if (!p.hid) others(id, { t: 'q', id, e: p.e });
     } else if (m.t === 'c' || m.t === 'cl') {
+      if(m.t==='cl' && m.x==='__aetheria_lag_probe__'){sendTo(ws,{t:'lag',ms:Math.round(ws.pingMs||0)});return;}
       const x = String(m.x || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 100), now = Date.now();
       if (!x || p.muted || now - p.lastChat < 500) return; p.lastChat = now;
       const at = now, r = p.role | 0, local = m.t === 'cl', ch = local ? 'local' : 'global';
@@ -1649,7 +1768,7 @@ wss.on('connection', (ws, req) => {
       wss.clients.forEach(c => { if (!local || c.pid === id || canHearLocal(p, P.get(c.pid))) sendTo(c, out) });
     }
   });
-  ws.on('close', () => { fishing.disconnect(id); football.disconnect(id); basketball.disconnect(id); ctf.disconnect(id); runeClash.disconnect(id); parties.disconnect(id); trades.disconnect(id); friends.disconnect(p); removeSparQueue(id); if (p.sparPending) cancelSparCountdown(p.sparPending); if (p.spar) finishSpar(p.spar, 0, 'disconnect'); if (p.svTm) clearTimeout(p.svTm); if (p.svD) { applySv(p, p.svD); p.svD = null } savePosOnLeave(p); if (p.acc && ACC[p.acc] && accDirty.has(String(p.acc))) saveACC(p.acc); /* saiu: grava a posição final no banco já, sem esperar o ciclo lento */ if (p.acc && ACTIVE_ACC.get(p.acc) === p) ACTIVE_ACC.delete(p.acc); { const g = p.gid, a = g && ACC[g]; if (a && !ACTIVE_ACC.has(g) && !accDirty.has(g) && !Object.keys(a.data || {}).length) delete ACC[g] } P.delete(id); others(id, { t: 'l', id }); if (id === HOST) electHost(); /* drops públicos persistem até coleta/expiração */ });
+  ws.on('close', () => { if(typeof legacyMovementClients!=='undefined')legacyMovementClients.delete(ws); fishing.disconnect(id); football.disconnect(id); basketball.disconnect(id); ctf.disconnect(id); runeClash.disconnect(id); parties.disconnect(id); trades.disconnect(id); friends.disconnect(p); removeSparQueue(id); if (p.sparPending) cancelSparCountdown(p.sparPending); if (p.spar) finishSpar(p.spar, 0, 'disconnect'); if (p.svTm) clearTimeout(p.svTm); if (p.svD) { applySv(p, p.svD); p.svD = null } savePosOnLeave(p); if (p.acc && ACC[p.acc] && accDirty.has(String(p.acc))) saveACC(p.acc); /* saiu: grava a posição final no banco já, sem esperar o ciclo lento */ if (p.acc && ACTIVE_ACC.get(p.acc) === p) ACTIVE_ACC.delete(p.acc); { const g = p.gid, a = g && ACC[g]; if (a && !ACTIVE_ACC.has(g) && !accDirty.has(g) && !Object.keys(a.data || {}).length) delete ACC[g] } P.delete(id); others(id, { t: 'l', id }); if (id === HOST) electHost(); /* drops públicos persistem até coleta/expiração */ });
   ws.on('error', () => { });
 });
 
@@ -1684,18 +1803,38 @@ function normAn(a) {
 
 const pstate = p => ({ id: p.id, ct: p.ct, ak: p.ak, ad: p.ad, x: p.x, y: p.y, nm: p.nm, gt: p.gt || undefined, an: p.an, al: p.al, b: p.b, h: p.h, s: p.s, sw: p.sw, mt: p.mt | 0, bl: p.bl | 0, bp: p.bl === 2 ? p.bp : undefined, ba: p.bl === 1 ? (p.ba | 0) : undefined, bw: p.bl === 1 && p.bw ? 1 : undefined, bx: p.bl === 1 && p.bw ? p.bx : undefined, by: p.bl === 1 && p.bw ? p.by : undefined, r: p.role, tp: p.ty | 0, lv: p.lv, hp: p.hp, hm: p.hm, kl: p.kl, ctf: p.ctf || undefined, cy: p.cy | 0, ac: p.ac | 0, fl: p.fl | 0, hb: p.hb | 0, hs: p.heavySword || '', hw: p.hw | 0, in: p.in ? 1 : undefined, ix: p.in ? p.ix : undefined, iy: p.in ? p.iy : undefined, ia: p.in ? p.ia : undefined });
 setInterval(() => {
+  const roster=[...P.values()].filter(p=>p.ok&&!p.hid&&p.ws.readyState===1).map(p=>({id:p.id,nm:p.nm||'Jogador',b:p.b,h:p.h,lv:p.lv,busy:!!(p.football||p.ctf||p.spar||p.sparPending||basketball.has(p))}));
+  const entries=[...P.values()].filter(p=>p.ok&&!p.hid).map(p=>[p,pstate(p)]);
+  const compactRoster=typeof stateWire!=='undefined'?JSON.stringify(roster.map(stateWire.roster)):'';
+  const compactRows=typeof stateWire!=='undefined'&&[...P.values()].some(p=>p.ok&&p.compactStates&&!p.deltaStates)?entries.map(([p,row])=>[p,JSON.stringify(stateWire.state(row))]):[];
+  const prepared=typeof deltaWire!=='undefined'&&[...P.values()].some(p=>p.ok&&p.deltaStates)?deltaWire.prepare(entries,roster):null;
   for (const c of wss.clients) {
     const self = P.get(c.pid);
     if (!self || !self.ok) continue;
-    const a = [...P.values()].filter(p => p.ok && !p.hid && sameVisibleSpace(p, self)).map(pstate);
+    if(self.deltaStates&&prepared){
+      if(c.readyState!==1||c.bufferedAmount>256*1024)continue;
+      const frame=deltaWire.snapshot(prepared,self,basketball.botView(self),sameVisibleSpace);
+      sendTo(c,frame.packet);
+      self.deltaEpoch=prepared.epoch;self.deltaIds=frame.ids;
+      continue;
+    }
+    if(self.compactStates&&typeof stateWire!=='undefined'){
+      if(c.bufferedAmount>256*1024)continue;
+      const rows=compactRows.filter(([p])=>sameVisibleSpace(p,self)).map(([,row])=>row);
+      for(const bot of basketball.botView(self))rows.push(JSON.stringify(stateWire.state(bot)));
+      sendTo(c,'{"t":"st","fmt":1,"p":['+rows.join(',')+'],"online":'+compactRoster+'}');
+      continue;
+    }
+    const a = entries.filter(([p])=>sameVisibleSpace(p,self)).map(([,row])=>row);
     a.push(...basketball.botView(self)); // bots do treino de basquete (não existem em P): quem joga ou assiste os vê no 'st'
-    sendTo(c, { t: 'st', p: a });
+    sendTo(c, { t: 'st', p: a, online:roster });
   }
 }, 500); // sincronização completa (limpeza de quem saiu); o movimento vai por 'pu', na hora
 
-Promise.all([initConfigDB().then(initHistoryDB), initAccountsDB(), initSpawnsDB(), initPfDB(), initNpcsDB(), initRolesDB(), privateMessages.init(), guilds.init()]).then(()=>territories.init()).then(()=>{console.log('Guildas e territórios prontos.');setInterval(()=>{try{territories.tick();}catch(e){console.error('[territorios] tick: '+e.message);}},1000).unref();}).then(()=>speakerStore.load()).then(data=>speakers.restore(data)).then(()=>televisionStore.load()).then(data=>televisions.restore(data)).then(()=>friendsStore.load()).then(data=>friends.restore(data)).then(()=>economy.init(ACC)).then(()=>combatRewards.init()).then(()=>zeldaMonsters.init()).then(()=>runeClashConfig.progression.enabled?runeClashStore.init():null).then(()=>economy.publicDrops()).then(drops=>{for(const drop of drops)DROPS.set(drop.id,drop);}).then(() => {
-  srv.listen(PORT, () => {
+Promise.resolve().then(initConfigDB).then(initHistoryDB).then(initSpawnsDB).then(initNpcsDB).then(initRolesDB).then(initAccountsDB).then(initPfDB).then(()=>privateMessages.init()).then(()=>guilds.init()).then(()=>territories.init()).then(()=>{console.log('Guildas e territórios prontos.');setInterval(()=>{try{territories.tick();}catch(e){console.error('[territorios] tick: '+e.message);}},1000).unref();}).then(()=>speakerStore.load()).then(data=>speakers.restore(data)).then(()=>televisionStore.load()).then(data=>televisions.restore(data)).then(()=>friendsStore.load()).then(data=>friends.restore(data)).then(()=>economy.init(ACC)).then(()=>combatRewards.init()).then(()=>zeldaMonsters.init()).then(()=>runeClashConfig.progression.enabled?runeClashStore.init():null).then(()=>economy.publicDrops()).then(drops=>{for(const drop of drops)DROPS.set(drop.id,drop);}).then(() => {
+  srv.listen(PORT, process.env.BIND_HOST || undefined, () => {
     console.log('Graal Online em http://localhost:' + PORT);
+    require('./runtime-metrics').start({players:P,clients:wss.clients,pool:pgPool});
     if (!ADMIN) console.log('AVISO: ADMIN_TOKEN não definido — só o localhost consegue salvar edições no servidor.');
   });
 }).catch(e => { console.error('Falha ao iniciar PostgreSQL:', e); process.exit(1); });

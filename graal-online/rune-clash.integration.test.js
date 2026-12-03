@@ -44,7 +44,7 @@ test('native Godot client joins actual routing with five WebSocket peers, picks 
  const f=await fixture();let child;
  try{
   for(let i=0;i<5;i++){const c=await f.connect();c.send('join',{mode:'collector',size:3});await until(()=>c.last('queue')?.joined);}
-  const report=process.env.RUNE_REPORT;const out=fs.openSync(path.join(report,'native.log'),'w');
+  const report=process.env.RUNE_REPORT||fs.mkdtempSync(path.join(require('node:os').tmpdir(),'aetheria-rune-integration-'));fs.mkdirSync(report,{recursive:true});const out=fs.openSync(path.join(report,'native.log'),'w');
   child=spawn('C:/Users/Junior/Downloads/Godot_v4.7.2-stable_win64.exe/Godot_v4.7.2-stable_win64.exe',
    ['--headless','--path',path.resolve(__dirname,'../../../Aetheriav1/graal-godot'),'res://tests/rune_clash_network_check.tscn','--quit-after','3600','--', '--fixture=ws://127.0.0.1:'+f.port],
    {windowsHide:true,stdio:['ignore',out,out],env:{...process.env,APPDATA:path.join(report,'native-appdata'),LOCALAPPDATA:path.join(report,'native-localappdata')}});

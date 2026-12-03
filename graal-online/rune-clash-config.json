@@ -2185,7 +2185,7 @@
         "kind": "zone",
         "cooldown_ms": 9000,
         "range": 200,
-        "radius": 60,
+        "radius": 68,
         "duration_ms": 4000,
         "tick_ms": 500,
         "damage": 6
@@ -2196,15 +2196,21 @@
         "range": 220,
         "radius": 95,
         "duration_ms": 4000,
-        "tick_ms": 500,
-        "damage": 10
+        "tick_ms": 1000,
+        "damage": 14,
+        "tag": "meteor",
+        "first_ms": 500,
+        "slow": {
+          "mul": 0.65,
+          "ms": 2000
+        }
       }
     },
     "glacius": {
       "name": "Glacius",
       "element": "ice",
       "enabled": true,
-      "desc": "Gelo: projetil congelante e parede de gelo.",
+      "desc": "Gelo: tridente congelante e armadura glacial (40% de reducao de dano por 5s).",
       "basic": {
         "kind": "projectile",
         "cooldown_ms": 800,
@@ -2218,33 +2224,29 @@
         }
       },
       "special": {
-        "kind": "wall",
+        "kind": "frost_guard",
         "cooldown_ms": 10000,
-        "range": 90,
-        "segments": 3,
-        "spacing": 24,
-        "radius": 14,
-        "duration_ms": 4000
+        "duration_ms": 5000,
+        "reduction": 0.4
       },
       "ultimate": {
         "kind": "zone",
         "cooldown_ms": 18000,
         "range": 180,
         "radius": 80,
-        "duration_ms": 3500,
+        "duration_ms": 4000,
         "tick_ms": 500,
-        "damage": 4,
-        "slow": {
-          "mul": 0.15,
-          "ms": 650
-        }
+        "damage": 6,
+        "tag": "prison",
+        "freeze_ms": 2000,
+        "first_ms": 500
       }
     },
     "zephyr": {
       "name": "Zephyr",
       "element": "wind",
       "enabled": true,
-      "desc": "Vento: rajada que empurra e deslocamento rapido.",
+      "desc": "Eletricidade: raio, deslocamento eletrico que causa 8 de dano aos inimigos atravessados.",
       "basic": {
         "kind": "projectile",
         "cooldown_ms": 500,
@@ -2257,24 +2259,28 @@
       "special": {
         "kind": "dash",
         "cooldown_ms": 6000,
-        "distance": 120
+        "distance": 120,
+        "damage": 8
       },
       "ultimate": {
         "kind": "zone",
         "cooldown_ms": 18000,
         "range": 200,
         "radius": 90,
-        "duration_ms": 3500,
+        "duration_ms": 4000,
         "tick_ms": 500,
-        "damage": 6,
-        "pull": 22
+        "damage": 7,
+        "tag": "storm",
+        "stun_ms": 300,
+        "stun_every": 2,
+        "first_ms": 500
       }
     },
     "terra": {
       "name": "Terra",
       "element": "stone",
       "enabled": true,
-      "desc": "Pedra: energia terrestre pesada e barreira de pedra.",
+      "desc": "Terra: punho rochoso, ruptura sismica e fortaleza.",
       "basic": {
         "kind": "projectile",
         "cooldown_ms": 900,
@@ -2284,13 +2290,17 @@
         "damage": 16
       },
       "special": {
-        "kind": "wall",
+        "kind": "quake",
         "cooldown_ms": 12000,
         "range": 80,
-        "segments": 3,
-        "spacing": 28,
-        "radius": 16,
-        "duration_ms": 6000
+        "radius": 52,
+        "duration_ms": 700,
+        "tick_ms": 500,
+        "damage": 18,
+        "slow": {
+          "mul": 0.65,
+          "ms": 2500
+        }
       },
       "ultimate": {
         "kind": "fortress",
@@ -2299,14 +2309,18 @@
         "ring": 48,
         "radius": 13,
         "duration_ms": 4500,
-        "protect_ms": 1300
+        "damage": 5,
+        "damage_radius": 78,
+        "inner_radius": 35,
+        "tick_ms": 750,
+        "first_ms": 250
       }
     },
     "umbra": {
       "name": "Umbra",
       "element": "shadow",
       "enabled": true,
-      "desc": "Sombra: esfera, clone ilusório e dimensão sombria.",
+      "desc": "Sombra: foice, duas sombras combatentes sem limite de tempo e abismo.",
       "basic": {
         "kind": "projectile",
         "cooldown_ms": 700,
@@ -2317,9 +2331,15 @@
       },
       "special": {
         "kind": "clone",
-        "cooldown_ms": 10000,
-        "distance": 58,
-        "duration_ms": 4000
+        "cooldown_ms": 12000,
+        "distance": 24,
+        "count": 2,
+        "hp": 22,
+        "speed": 105,
+        "damage": 5,
+        "attack_ms": 850,
+        "attack_range": 24,
+        "aggro": 170
       },
       "ultimate": {
         "kind": "zone",
@@ -2329,17 +2349,16 @@
         "duration_ms": 4500,
         "tick_ms": 500,
         "damage": 7,
-        "slow": {
-          "mul": 0.55,
-          "ms": 650
-        }
+        "tag": "abyss",
+        "pull_speed": 145,
+        "first_ms": 500
       }
     },
     "lux": {
       "name": "Lux",
       "element": "light",
       "enabled": true,
-      "desc": "Luz: energia, cura aliada e santuário de proteção.",
+      "desc": "Luz: lanca divina, bencao de dano (+20% por 5s) e santuario de protecao.",
       "basic": {
         "kind": "projectile",
         "cooldown_ms": 750,
@@ -2349,10 +2368,11 @@
         "damage": 9
       },
       "special": {
-        "kind": "heal",
-        "cooldown_ms": 9500,
+        "kind": "blessing",
+        "cooldown_ms": 10000,
         "radius": 105,
-        "heal": 25
+        "duration_ms": 5000,
+        "multiplier": 1.2
       },
       "ultimate": {
         "kind": "sanctuary",
@@ -2360,8 +2380,7 @@
         "radius": 110,
         "duration_ms": 5000,
         "tick_ms": 500,
-        "heal": 4,
-        "protect_ms": 650
+        "heal": 4
       }
     }
   }

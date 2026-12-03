@@ -57,7 +57,7 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
   if(walkBlocked(match.arena,pt,hb))return true;
   return !barrierAt(match,entry,PL.radius)&&barrierAt(match,pt,PL.radius); // dentro de barreira recem-criada pode sair
  }
- function move(match,entry,dx,dy){
+ function move(match,entry,dx,dy,onStep=null){
   const hb=entry.face!==0&&!walkBlocked(match.arena,entry,WALK_FRONT)?WALK_FRONT:WALK_BACK;
   const steps=Math.max(1,Math.ceil(Math.hypot(dx,dy)/2.5));
   for(let i=0;i<steps;i++){
@@ -81,9 +81,10 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
      }
     }
    }
+   if(onStep)onStep(entry);
   }
  }
- const speedOf=(entry,t)=>PL.speed*(t<entry.slowUntil?entry.slowMul:1);
+ const speedOf=(entry,t)=>t<(entry.lockUntil||0)?0:PL.speed*(t<entry.slowUntil?entry.slowMul:1);
  const teamCrystals=match=>[0,1].map(team=>[...match.entries.values()].filter(e=>e.team===team&&e.hp>0).reduce((s,e)=>s+e.crystals,0));
  const fx=(match,m)=>{match.events.push(m);if(match.events.length>40)match.events.shift();};
 
@@ -91,7 +92,7 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
  function spawn(match,entry){
   const list=match.arena.spawns[entry.team],slot=[...match.entries.values()].filter(e=>e.team===entry.team).findIndex(e=>e.uid===entry.uid);
   const s=list[(slot<0?0:slot)%list.length];
-  Object.assign(entry,{x:s.x,y:s.y,hp:PL.hp,respawnAt:0,invUntil:now()+PL.spawn_invuln_ms,slowUntil:0,inputs:[],moveAt:-Infinity,moveCommand:null,dir:{x:0,y:0},face:entry.team===0?3:1});
+  Object.assign(entry,{x:s.x,y:s.y,hp:PL.hp,respawnAt:0,invUntil:now()+PL.spawn_invuln_ms,slowUntil:0,lockUntil:0,lockKind:"",guardUntil:0,buffUntil:0,inputs:[],moveAt:-Infinity,moveCommand:null,dir:{x:0,y:0},face:entry.team===0?3:1});
  }
  function state(match,forUid){
   const t=now(),goal=C.modes[match.mode].goal,counts=teamCrystals(match);
@@ -102,11 +103,11 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
    you:forUid?{team:match.entries.get(forUid)?.team,rune:match.entries.get(forUid)?.rune,
     energy:Math.round(match.entries.get(forUid)?.energy||0),energy_max:E.max,cd:{basic:Math.max(0,(match.entries.get(forUid)?.cd.basic||0)-t),special:Math.max(0,(match.entries.get(forUid)?.cd.special||0)-t),ultimate:Math.max(0,(match.entries.get(forUid)?.cd.ultimate||0)-t)}}:undefined,
    players:[...match.entries.values()].map(e=>({...viewPlayer(players.get(e.pid)||{id:e.pid,nm:e.nm}),id:e.pid,bot:!!e.bot,team:e.team,rune:e.rune,cosmetic:e.cosmetic||"",x:Math.round(e.x*10)/10,y:Math.round(e.y*10)/10,
-    hp:e.hp,hm:PL.hp,ack:e.ack,face:e.face,move_speed:speedOf(e,t),swimming:inWater(match.arena,e),crystals:e.crystals,off:e.offline?1:0,inv:Math.max(0,e.invUntil-t),respawn:Math.max(0,e.respawnAt-t),
+    hp:e.hp,hm:PL.hp,locked:Math.max(0,(e.lockUntil||0)-t),lockKind:e.lockKind,guard:Math.max(0,(e.guardUntil||0)-t),buff:Math.max(0,(e.buffUntil||0)-t),ack:e.ack,face:e.face,move_speed:speedOf(e,t),swimming:inWater(match.arena,e),crystals:e.crystals,off:e.offline?1:0,inv:Math.max(0,e.invUntil-t),respawn:Math.max(0,e.respawnAt-t),
     an:(e.hp<=0?'Hurt_':t<e.castUntil?'Attack_':e.dir.x||e.dir.y?'Run_':'Idle_')+FACES[e.face]})),
-   clones:match.clones.map(({id,team,x,y})=>({id,team,x,y})),proj:match.proj.map(o=>({id:o.id,x:Math.round(o.x),y:Math.round(o.y),r:o.radius,team:o.team,el:o.el})),
-   zones:match.zones.map(z=>({id:z.id,x:z.x,y:z.y,r:z.r,team:z.team,el:z.el,remaining:Math.max(0,z.until-t)})),
-   barriers:match.barriers.map(b=>({id:b.id,x:b.x,y:b.y,r:b.r,team:b.team,el:b.el,remaining:Math.max(0,b.until-t)})),
+   clones:match.clones.map(({id,team,x,y,hp,ownerPid,face,attackUntil})=>({id,team,x,y,hp,owner:ownerPid,face,attack:Math.max(0,(attackUntil||0)-t)})),proj:match.proj.map(o=>({id:o.id,x:Math.round(o.x),y:Math.round(o.y),r:o.radius,team:o.team,el:o.el})),
+   zones:match.zones.map(z=>({id:z.id,x:z.x,y:z.y,r:z.r,team:z.team,el:z.el,kind:z.kind,remaining:Math.max(0,z.until-t)})),
+   barriers:match.barriers.map(b=>({id:b.id,x:b.x,y:b.y,r:b.r,team:b.team,el:b.el,kind:b.kind,remaining:Math.max(0,b.until-t)})),
    crystals:match.crystals.map(c=>({id:c.id,x:c.x,y:c.y,n:c.n})),events:match.events,results:match.results?{...match.results,players:match.results.players.map(({uid,...row})=>row)}:undefined};
  }
  function snapshot(match){
@@ -150,11 +151,12 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
  }
  function damage(match,target,amount,srcUid,t){
   if(target.hp<=0||t<target.invUntil)return;
+  if(t<(target.guardUntil||0))amount=Math.max(1,Math.round(amount*(1-(target.guardReduction||0))));
   const dealt=Math.min(target.hp,amount);target.hp=Math.max(0,target.hp-amount);target.dmgBy.set(srcUid,t);
   const src=match.entries.get(srcUid);if(src){src.damage+=dealt;src.energy=Math.min(E.max,src.energy+dealt*E.damage);}
   fx(match,{k:'hit',x:target.x,y:target.y,id:target.pid});
   if(target.hp>0)return;
-  target.deaths++;target.respawnAt=t+PL.respawn_ms;target.inputs=[];target.moveAt=-Infinity;target.moveCommand=null;target.dir={x:0,y:0};
+  target.buffUntil=0;target.guardUntil=0;target.lockUntil=0;target.lockKind="";target.deaths++;target.respawnAt=t+PL.respawn_ms;target.inputs=[];target.moveAt=-Infinity;target.moveCommand=null;target.dir={x:0,y:0};
   if(target.crystals>0){match.crystals.push({id:match.nextEnt++,x:target.x,y:target.y,n:target.crystals});target.crystals=0;} // cristais caem no chao
   if(src&&src.team!==target.team)src.kills++;
   for(const [uid,at] of target.dmgBy){const a=match.entries.get(uid);if(a&&uid!==srcUid&&a.team!==target.team&&t-at<=C.scoring.assist_window_ms)a.assists++;}
@@ -167,16 +169,40 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
    left:ab.range,radius:ab.radius,damage:ab.damage,slow:ab.slow,push:ab.push,el:rune.element});},
   zone(match,e,ab,d,rune,t){const r=Math.min(ab.range,Math.hypot(d.x,d.y)*ab.range);
    const x=clamp(e.x+d.x*r,0,match.arena.w),y=clamp(e.y+d.y*r,0,match.arena.h);
-   match.zones.push({id:match.nextEnt++,team:e.team,owner:e.uid,x,y,r:ab.radius,until:t+ab.duration_ms,next:t+ab.tick_ms,tick:ab.tick_ms,damage:ab.damage,slow:ab.slow,pull:ab.pull,el:rune.element});},
+   match.zones.push({id:match.nextEnt++,team:e.team,owner:e.uid,x,y,r:ab.radius,until:t+ab.duration_ms,next:t+(ab.first_ms??ab.tick_ms),tick:ab.tick_ms,damage:ab.damage,slow:ab.slow,pull:ab.pull,pullSpeed:ab.pull_speed,freeze:ab.freeze_ms,stun:ab.stun_ms,stunEvery:ab.stun_every,pulses:0,affected:new Set(),el:rune.element,kind:ab.tag});},
   wall(match,e,ab,d,rune,t){const cx=e.x+d.x*ab.range,cy=e.y+d.y*ab.range,px=-d.y,py=d.x;
    for(let i=0;i<ab.segments;i++){const o=(i-(ab.segments-1)/2)*ab.spacing,pt={x:cx+px*o,y:cy+py*o};
     if(solidAt(match.arena,pt,2))continue;
     match.barriers.push({id:match.nextEnt++,team:e.team,owner:e.uid,x:pt.x,y:pt.y,r:ab.radius,until:t+ab.duration_ms,el:rune.element});}},
-  dash(match,e,ab,d){move(match,e,d.x*ab.distance,d.y*ab.distance);},
+  dash(match,e,ab,d,rune,t){
+   const hit=new Set();
+   const strike=pt=>{
+    for(const target of match.entries.values()){
+     if(hit.has(target.uid)||target.team===e.team||target.hp<=0||target.offline||t<target.invUntil||dist(target,pt)>PL.radius*2+2)continue;
+     const mid={x:(target.x+pt.x)/2,y:(target.y+pt.y)/2};
+     if(solidAt(match.arena,mid,2)||barrierAt(match,mid,1))continue;
+     hit.add(target.uid);damage(match,target,ab.damage||0,e.uid,t);
+    }
+   };
+   move(match,e,d.x*ab.distance,d.y*ab.distance,strike);
+  },
+  frost_guard(match,e,ab,d,rune,t){e.guardUntil=t+ab.duration_ms;e.guardReduction=ab.reduction;},
+  quake(match,e,ab,d,rune,t){
+   const x=clamp(e.x+d.x*ab.range,0,match.arena.w),y=clamp(e.y+d.y*ab.range,0,match.arena.h);
+   match.zones.push({id:match.nextEnt++,team:e.team,owner:e.uid,x,y,r:ab.radius,until:t+ab.duration_ms,next:t+250,tick:ab.tick_ms,damage:ab.damage,slow:ab.slow,el:rune.element,kind:'quake'});
+  },
+  blessing(match,e,ab,d,rune,t){
+   for(const ally of match.entries.values())if(ally.team===e.team&&ally.hp>0&&!ally.offline&&dist(ally,e)<=ab.radius){
+    ally.buffUntil=Math.max(ally.buffUntil||0,t+ab.duration_ms);ally.buffMultiplier=ab.multiplier;
+   }
+  },
   clone(match,e,ab,d,rune,t){
-   const pt={x:e.x+d.x*ab.distance,y:e.y+d.y*ab.distance};
-   if(solidAt(match.arena,pt,PL.radius)){pt.x=e.x;pt.y=e.y;}
-   match.clones.push({id:match.nextEnt++,team:e.team,x:pt.x,y:pt.y,until:t+ab.duration_ms});
+   const living=match.clones.filter(c=>c.owner===e.uid&&c.hp>0);
+   for(const side of [-1,1].filter(side=>!living.some(c=>c.side===side)).slice(0,Math.max(0,Math.min(2,ab.count||2)-living.length))){
+    const pt={x:e.x+d.x*ab.distance-d.y*side*18,y:e.y+d.y*ab.distance+d.x*side*18};
+    if(solidAt(match.arena,pt,PL.radius)||barrierAt(match,pt,PL.radius)){pt.x=e.x;pt.y=e.y;}
+    match.clones.push({id:match.nextEnt++,team:e.team,owner:e.uid,ownerPid:e.pid,side,x:pt.x,y:pt.y,hp:ab.hp,speed:ab.speed,damage:ab.damage,attackMs:ab.attack_ms,attackRange:ab.attack_range,aggro:ab.aggro,nextAttack:t+350,face:e.face,attackUntil:0});
+   }
   },
   heal(match,e,ab,d,rune,t){
    for(const ally of match.entries.values())if(ally.team===e.team&&ally.hp>0&&!ally.offline&&dist(ally,e)<=ab.radius){
@@ -184,26 +210,26 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
    }
   },
   sanctuary(match,e,ab,d,rune,t){
-   match.zones.push({id:match.nextEnt++,team:e.team,owner:e.uid,x:e.x,y:e.y,r:ab.radius,until:t+ab.duration_ms,next:t,tick:ab.tick_ms,heal:ab.heal,protect:ab.protect_ms,el:rune.element});
+   match.zones.push({id:match.nextEnt++,team:e.team,owner:e.uid,x:e.x,y:e.y,r:ab.radius,until:t+ab.duration_ms,next:t,tick:ab.tick_ms,heal:ab.heal,el:rune.element,kind:"sanctuary"});
   },
   fortress(match,e,ab,d,rune,t){
-   const gap=faceOf(d.x,d.y),ang=[-Math.PI/2,Math.PI,Math.PI/2,0][gap];
    for(let i=0;i<ab.segments;i++){const a=i*Math.PI*2/ab.segments;
-    if(Math.cos(a-ang)>.83)continue;
     const pt={x:e.x+Math.cos(a)*ab.ring,y:e.y+Math.sin(a)*ab.ring};
-    if(solidAt(match.arena,pt,ab.radius))continue;
-    match.barriers.push({id:match.nextEnt++,team:e.team,owner:e.uid,x:pt.x,y:pt.y,r:ab.radius,until:t+ab.duration_ms,el:rune.element});}
-   e.invUntil=Math.max(e.invUntil,t+ab.protect_ms);
+    match.barriers.push({id:match.nextEnt++,team:e.team,owner:e.uid,x:pt.x,y:pt.y,r:ab.radius,until:t+ab.duration_ms,el:rune.element,kind:'fortress'});}
+   match.zones.push({id:match.nextEnt++,team:e.team,owner:e.uid,x:e.x,y:e.y,r:ab.damage_radius,inner:ab.inner_radius,until:t+ab.duration_ms,next:t+ab.first_ms,tick:ab.tick_ms,damage:ab.damage,el:rune.element,kind:'fortress'});
+
   }
  };
  function cast(match,e,m,t){
-  if(e.hp<=0||!['basic','special','ultimate'].includes(m.slot))return;
+  if(e.hp<=0||t<(e.lockUntil||0)||!['basic','special','ultimate'].includes(m.slot))return;
   const rune=C.runes[e.rune],ab=rune?.[m.slot];if(!ab||t<e.cd[m.slot]||(m.slot==='ultimate'&&e.energy<E.max))return;
   let ax=Number(m.ax),ay=Number(m.ay);if(!Number.isFinite(ax)||!Number.isFinite(ay)||Math.abs(ax)>1.5||Math.abs(ay)>1.5)return;
   const len=Math.hypot(ax,ay);if(len<.01){ax=FORWARD[e.face].x;ay=FORWARD[e.face].y;}else{ax/=len;ay/=len;}
   const kind=KINDS[ab.kind];if(!kind)return;
+  if(ab.kind==='clone'&&match.clones.filter(c=>c.owner===e.uid&&c.hp>0).length>=Math.min(2,ab.count||2))return;
   if(m.slot==='ultimate')e.energy=0;e.cd[m.slot]=t+ab.cooldown_ms;e.castUntil=t+250;e.face=faceOf(ax,ay);e.lastInput=t;
-  kind(match,e,ab,{x:ax,y:ay},rune,t);fx(match,{k:'cast',id:e.pid,rune:e.rune,slot:m.slot,x:e.x,y:e.y,ax,ay});
+  const power=t<(e.buffUntil||0)&&ab.damage?{...ab,damage:Math.round(ab.damage*e.buffMultiplier)}:ab;
+  const origin={x:e.x,y:e.y};kind(match,e,power,{x:ax,y:ay},rune,t);fx(match,{k:'cast',id:e.pid,rune:e.rune,slot:m.slot,x:e.x,y:e.y,fromX:origin.x,fromY:origin.y,ax,ay});
  }
 
  // Bot is a local arena entity, never an account or world socket.
@@ -249,6 +275,7 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
    const c=e.bot?botInput(match,e,t):(e.inputs.length?e.inputs.pop():(t-(e.moveAt??-Infinity)<=150?e.moveCommand:null));e.inputs.length=0;e.dir={x:0,y:0};
    if(e.hp<=0){if(t>=e.respawnAt&&e.respawnAt)spawn(match,e);continue;}
    if(!c||e.offline)continue;
+   if(t<(e.lockUntil||0)){e.ack=c.seq;continue;}
     e.ack=c.seq;e.dir={x:c.x,y:c.y};
     if(c.x||c.y){
      const fx=c.analog&&Math.abs(c.x)<Math.abs(c.y)*0.4142?0:c.x,fy=c.analog&&Math.abs(c.y)<Math.abs(c.x)*0.4142?0:c.y;
@@ -259,7 +286,7 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
   match.proj=match.proj.filter(o=>{
    const dx=o.vx*DT,dy=o.vy*DT;o.x+=dx;o.y+=dy;o.left-=Math.hypot(dx,dy);
    if(o.left<=0||solidAt(match.arena,o,1))return false;
-   if(barrierAt(match,o,0))return false;for(const d of match.dummies){if(dist(d,o)>o.radius+12)continue;const dealt=Math.min(d.hp,o.damage);d.hp-=dealt;const owner=match.entries.get(o.owner);if(owner)owner.energy=Math.min(E.max,owner.energy+dealt*E.damage);fx(match,{k:"hit",x:d.x,y:d.y});if(d.hp<=0)d.hp=100;return false;}const hit=match.clones.findIndex(c=>c.team!==o.team&&dist(c,o)<=o.radius+PL.radius);if(hit>=0){match.clones.splice(hit,1);return false;}
+   if(barrierAt(match,o,0))return false;for(const d of match.dummies){if(dist(d,o)>o.radius+12)continue;const dealt=Math.min(d.hp,o.damage);d.hp-=dealt;const owner=match.entries.get(o.owner);if(owner)owner.energy=Math.min(E.max,owner.energy+dealt*E.damage);fx(match,{k:"hit",x:d.x,y:d.y});if(d.hp<=0)d.hp=100;return false;}const hit=match.clones.findIndex(c=>c.team!==o.team&&dist(c,o)<=o.radius+PL.radius);if(hit>=0){const c=match.clones[hit];c.hp-=o.damage;if(c.hp<=0)match.clones.splice(hit,1);return false;}
    for(const e of match.entries.values()){
     if(e.team===o.team||e.hp<=0||t<e.invUntil||dist(e,o)>o.radius+PL.radius)continue;
     damage(match,e,o.damage,o.owner,t);
@@ -269,17 +296,60 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
    }
    return true;
   });
-  match.zones=match.zones.filter(z=>{
-   if(t>=z.until)return false;
-   if(t>=z.next){z.next+=z.tick;for(const e of match.entries.values()){
-    if(e.hp<=0||e.offline||dist(e,z)>z.r+PL.radius)continue;if(z.heal){if(e.team===z.team){e.hp=Math.min(PL.hp,e.hp+z.heal);e.invUntil=Math.max(e.invUntil,t+z.protect);}continue;}if(e.team===z.team||t<e.invUntil)continue;
-    damage(match,e,z.damage,z.owner,t);
-    if(e.hp>0&&z.slow){e.slowUntil=t+z.slow.ms;e.slowMul=z.slow.mul;}
-    if(e.hp>0&&z.pull){const dx=z.x-e.x,dy=z.y-e.y,l=Math.hypot(dx,dy);if(l>1)move(match,e,dx/l*Math.min(l,z.pull),dy/l*Math.min(l,z.pull));}
-   }}
+  match.clones=match.clones.filter(c=>{
+   const owner=match.entries.get(c.owner);
+   if(c.hp<=0||!owner)return false;
+   c.ownerPid=owner.pid;
+   // Survive the summoner's defeat and temporary disconnection; pause until the owner returns.
+   if(owner.hp<=0||owner.offline)return true;
+   let target=null,best=c.aggro;
+   for(const e of match.entries.values()){
+    if(e.team===c.team||e.hp<=0||e.offline||t<e.invUntil)continue;
+    const distance=dist(c,e);if(distance<best&&dist(owner,e)<c.aggro*1.5){target=e;best=distance;}
+   }
+   if(!target&&match.practice){for(const e of match.dummies){const distance=dist(c,e);if(distance<best){target=e;best=distance;}}}
+   if(!target){
+    const dx=owner.x-c.x,dy=owner.y-c.y,len=Math.hypot(dx,dy);
+    if(len>45){const advance=Math.min(c.speed*DT,len-40);c.face=faceOf(dx,dy);move(match,c,dx/len*advance,dy/len*advance);}
+    return true;
+   }
+   const dx=target.x-c.x,dy=target.y-c.y,len=Math.hypot(dx,dy)||1;c.face=faceOf(dx,dy);
+   if(len>c.attackRange){const advance=Math.min(c.speed*DT,len-c.attackRange+1);move(match,c,dx/len*advance,dy/len*advance);}
+   if(dist(c,target)<=c.attackRange&&t>=c.nextAttack){
+    const mid={x:(c.x+target.x)/2,y:(c.y+target.y)/2};
+    if(!solidAt(match.arena,mid,2)&&!barrierAt(match,mid,1)){
+     c.nextAttack=t+c.attackMs;c.attackUntil=t+250;
+     if(target.dmgBy)damage(match,target,c.damage,c.owner,t);else{target.hp-=c.damage;if(target.hp<=0)target.hp=100;}
+    }
+   }
    return true;
   });
-  match.barriers=match.barriers.filter(b=>t<b.until);match.clones=match.clones.filter(b=>t<b.until);
+  match.zones=match.zones.filter(z=>{
+   if(t>=z.until)return false;
+   if(z.pullSpeed)for(const e of match.entries.values()){
+    if(e.team===z.team||e.hp<=0||e.offline||t<e.invUntil||dist(e,z)>z.r+PL.radius)continue;
+    const dx=z.x-e.x,dy=z.y-e.y,l=Math.hypot(dx,dy);
+    if(l>1){const amount=Math.min(l,z.pullSpeed*DT);move(match,e,dx/l*amount,dy/l*amount);}
+   }
+   if(t>=z.next){z.next+=z.tick;z.pulses=(z.pulses||0)+1;
+    for(const e of match.entries.values()){
+     const distance=dist(e,z);
+     if(e.hp<=0||e.offline||distance>z.r+PL.radius||(z.inner&&distance<z.inner))continue;
+     if(z.heal){if(e.team===z.team){const amount=Math.min(PL.hp-e.hp,z.heal);e.hp+=amount;const owner=match.entries.get(z.owner);if(owner)owner.objectivePoints+=amount/10;if(amount>0)fx(match,{k:'heal',id:e.pid,x:e.x,y:e.y,rune:'lux'});}continue;}
+     if(e.team===z.team||t<e.invUntil)continue;
+     damage(match,e,z.damage,z.owner,t);
+     if(e.hp<=0)continue;
+     if(z.slow){e.slowUntil=Math.max(e.slowUntil||0,t+z.slow.ms);e.slowMul=z.slow.mul;}
+     let lock=0,kind='';
+     if(z.freeze&&!z.affected.has(e.uid)){z.affected.add(e.uid);lock=z.freeze;kind='ice';}
+     if(z.stun&&(z.pulses-1)%z.stunEvery===0){lock=z.stun;kind='wind';}
+     if(lock&&t+lock>(e.lockUntil||0)){e.lockUntil=t+lock;e.lockKind=kind;e.dir={x:0,y:0};}
+     if(z.pull){const dx=z.x-e.x,dy=z.y-e.y,l=Math.hypot(dx,dy);if(l>1)move(match,e,dx/l*Math.min(l,z.pull),dy/l*Math.min(l,z.pull));}
+    }
+   }
+   return true;
+  });
+  match.barriers=match.barriers.filter(b=>t<b.until);
   if(match.practice)return;if(match.mode!=='collector'){Objectives.tick(match,mode,t,(reason,winner)=>finish(match,reason,winner),DT);return;}
   // objetivo: Rune Collector
   if(t>=match.nextCrystal){
@@ -305,7 +375,7 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
   const match=matches.get(members.get(uid));if(!match)return;
   const entry=match.entries.get(uid);if(!entry)return;
   if(entry.crystals>0&&entry.hp>0)match.crystals.push({id:match.nextEnt++,x:entry.x,y:entry.y,n:entry.crystals});
-  Objectives.drop(match,entry,now());match.entries.delete(uid);restore(players.get(entry.pid),entry,reason);
+  Objectives.drop(match,entry,now());match.entries.delete(uid);match.clones=match.clones.filter(c=>c.owner!==uid);restore(players.get(entry.pid),entry,reason);
   if(match.phase==="playing"){entry.abandoned=true;match.departed.push(entry);}if(![...match.entries.values()].some(e=>!e.bot)){matches.delete(match.id);return;}
   if(match.phase!=='finished'&&![0,1].every(team=>[...match.entries.values()].some(e=>e.team===team)))finish(match,'forfeit',[...match.entries.values()][0].team);
   else if(match.phase!=='finished')snapshot(match);
@@ -409,7 +479,7 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
   if(m.op==='move'){
    if(!Number.isSafeInteger(m.seq)||m.seq<=entry.seq||m.seq>2147483647||!Number.isFinite(m.dx)||!Number.isFinite(m.dy)||Math.abs(m.dx)>1||Math.abs(m.dy)>1||entry.hp<=0)return;
     const l=Math.max(1,Math.hypot(m.dx,m.dy));entry.seq=m.seq;if(l>1||Math.hypot(m.dx,m.dy)>.01)entry.lastInput=t;entry.moveAt=t;entry.moveCommand={seq:m.seq,x:m.dx/l,y:m.dy/l,analog:m.analog===true};entry.inputs.length=0;entry.inputs.push(entry.moveCommand);
-  }else if(m.op==='cast')cast(match,entry,m,t);
+  }else if(m.op==='cast'){const prev=entry.cd[m.slot];cast(match,entry,m,t);if(entry.cd[m.slot]!==prev&&t-match.sent>=25)snapshot(match);}
  }
  function tick(){
   const tickStart=performance.now();const t=now();lobby.tick();if(t-lastRateSweep>=60000){lastRateSweep=t;for(const [uid,r] of rates)if(t-r.at>=60000)rates.delete(uid);}
@@ -419,7 +489,7 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
    for(const [uid,e] of [...match.entries]){
     if(e.bot)continue;if(live(players.get(e.pid))){if(match.phase==='playing'&&e.hp>0&&t-e.lastInput>=Q.afk_ms)leave(uid,'afk');continue;}
     if(!e.offline){e.offline=true;e.offlineUntil=t+Q.reconnect_ms;e.inputs=[];e.moveAt=-Infinity;e.moveCommand=null;e.dir={x:0,y:0};}
-    else if(t>=e.offlineUntil){const off=match.entries.get(uid);if(off){if(match.phase==="playing"){off.abandoned=true;match.departed.push(off);}Objectives.drop(match,off,t);if(off.crystals>0&&off.hp>0)match.crystals.push({id:match.nextEnt++,x:off.x,y:off.y,n:off.crystals});match.entries.delete(uid);members.delete(uid);pidToUid.delete(e.pid);rates.delete(uid);if(![...match.entries.values()].some(x=>!x.bot)){matches.delete(match.id);break;}
+    else if(t>=e.offlineUntil){const off=match.entries.get(uid);if(off){if(match.phase==="playing"){off.abandoned=true;match.departed.push(off);}Objectives.drop(match,off,t);if(off.crystals>0&&off.hp>0)match.crystals.push({id:match.nextEnt++,x:off.x,y:off.y,n:off.crystals});match.entries.delete(uid);match.clones=match.clones.filter(c=>c.owner!==uid);members.delete(uid);pidToUid.delete(e.pid);rates.delete(uid);if(![...match.entries.values()].some(x=>!x.bot)){matches.delete(match.id);break;}
      if(match.phase!=='finished'&&![0,1].every(team=>[...match.entries.values()].some(x=>x.team===team)))finish(match,'forfeit',[...match.entries.values()][0].team);}}
    }
    if(!matches.has(match.id))continue;

@@ -59,6 +59,7 @@ module.exports = function createTrades({ players, send, authorized, economy, now
   }
 
   function disconnect(id) {
+    rate.delete(id);
     invitations.delete(id);
     for (const [targetId, inv] of invitations) {
       if (inv.from === id) { invitations.delete(targetId); state(targetId); }
@@ -79,7 +80,7 @@ module.exports = function createTrades({ players, send, authorized, economy, now
 
     if (op === 'invite') {
       const target = Number.isSafeInteger(m.id) ? players.get(m.id) : null;
-      if (!live(target) || target.id === p.id || target.hid || p.hid) return error(p, 'Jogador indisponível para troca.');
+      if (!live(target) || target.id === p.id || target.acc === p.acc || target.hid || p.hid) return error(p, 'Jogador indisponível para troca.');
       if (byPlayer.has(p.id) || byPlayer.has(target.id)) return error(p, 'Um dos jogadores já está em troca.');
       if (invitations.has(target.id)) return error(p, 'Esse jogador já tem um pedido de troca pendente.');
       invitations.set(target.id, { from: p.id, until: t + TTL });
@@ -100,7 +101,7 @@ module.exports = function createTrades({ players, send, authorized, economy, now
       if (!inv || m.from !== inv.from) return error(p, 'O pedido de troca expirou.');
       const other = players.get(inv.from);
       invitations.delete(p.id);
-      if (!live(other) || byPlayer.has(other.id) || byPlayer.has(p.id)) {
+      if (!live(other) || other.acc === p.acc || byPlayer.has(other.id) || byPlayer.has(p.id)) {
         state(p.id);
         return error(p, 'O jogador não está mais disponível.');
       }
@@ -118,11 +119,12 @@ module.exports = function createTrades({ players, send, authorized, economy, now
     if (!tr) return state(p.id);
     const side = tr.a.id === p.id ? tr.a : tr.b;
 
-    if (op === 'cancel') return cancelSession(p.id, `${nmOf(p.id)} cancelou a troca.`);
+    if (op === 'cancel') { if(tr.busy)return; return cancelSession(p.id, `${nmOf(p.id)} cancelou a troca.`); }
 
     if (op === 'offer') {
       if (side.locked || tr.busy) return error(p, 'Destrave sua oferta antes de editar.');
       const eco = economy.peek(p.acc) || await economy.ensure(p.acc);
+      if(!live(p)||sessions.get(sid)!==tr||byPlayer.get(p.id)!==sid||side.locked||tr.busy)return;
       const maxGl = Math.max(0, Math.floor(Number(eco?.gl || 0)));
       const glims = Number.isSafeInteger(m.glims) ? Math.max(0, Math.min(maxGl, m.glims)) : 0;
       const ownedHats = new Set(Array.isArray(eco?.hats) ? eco.hats : []);
@@ -132,7 +134,7 @@ module.exports = function createTrades({ players, send, authorized, economy, now
       const fish = {};
       if (m.fish && typeof m.fish === 'object') {
         for (const [k, v] of Object.entries(m.fish).slice(0, 50)) {
-          if (k === '__proto__' || k.length > 64) continue;
+          if (!/^[a-zA-Z0-9_-]{1,64}$/.test(k) || ['__proto__','constructor','prototype'].includes(k)) continue;
           const req = Math.floor(Number(v || 0));
           const maxF = fishCount(eco, k);
           if (req > 0 && maxF > 0) fish[k] = Math.min(maxF, req);
@@ -173,18 +175,18 @@ module.exports = function createTrades({ players, send, authorized, economy, now
           pA.acc, pB.acc,
           { gl: tr.a.glims, hats: tr.a.hats, fish: tr.a.fish },
           { gl: tr.b.glims, hats: tr.b.hats, fish: tr.b.fish },
-          () => live(pA),
-          () => live(pB)
+          () => live(pA) && sessions.get(sid)===tr,
+          () => live(pB) && sessions.get(sid)===tr
         );
         sessions.delete(sid);
-        byPlayer.delete(tr.a.id);
-        byPlayer.delete(tr.b.id);
+        if(byPlayer.get(tr.a.id)===sid)byPlayer.delete(tr.a.id);
+        if(byPlayer.get(tr.b.id)===sid)byPlayer.delete(tr.b.id);
         send(pA.ws, { t: 'eco', op: 'sync', account: pA.acc, state: stateA });
         send(pB.ws, { t: 'eco', op: 'sync', account: pB.acc, state: stateB });
         emit(pA.id, { op: 'done', message: 'Troca concluída!' });
         emit(pB.id, { op: 'done', message: 'Troca concluída!' });
       } catch (_err) {
-        cancelSession(p.id, 'Não foi possível concluir a troca (saldo ou itens inválidos).');
+        if(sessions.get(sid)===tr)cancelSession(p.id, 'Não foi possível concluir a troca (saldo ou itens inválidos).');
       }
     }
   }
