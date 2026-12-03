@@ -1019,7 +1019,7 @@ setInterval(()=>ctf.tick(),50).unref();
 const runeClashConfig=require('./rune-clash-config.json');
 const runeClashStore=new (require('./rune-clash-store').RuneClashStore)(pgPool,{season:runeClashConfig.progression.season});
 const runeClash = require('./rune-clash')({players:P,send:sendTo,progression:runeClashStore,
-  viewPlayer:p=>({id:p.id,nm:p.nm}), canEnterInterior:p=>!!p.in&&p.ix>=188416&&p.ix<189056&&p.iy>=81920&&p.iy<82400, eligible:p=>!football.has(p)&&!basketball.has(p)&&!ctf.has(p)&&!SPAR_QUEUE.includes(p.id)&&!p.bl,
+  viewPlayer:p=>({id:p.id,nm:p.nm,b:p.b,h:p.h,c:p.c,e:p.e}), sendLooks:(viewer,other)=>{if(other.bs||other.hs||other.ts||other.ds)sendTo(viewer.ws,{t:"k",id:other.id,bs:other.bs,hs:other.hs,ss:other.ss,ds:other.ds,ts:other.ts,animation:other.lookAnimation});}, canEnterInterior:p=>!!p.in&&p.ix>=188416&&p.ix<189056&&p.iy>=81920&&p.iy<82400, eligible:p=>!football.has(p)&&!basketball.has(p)&&!ctf.has(p)&&!SPAR_QUEUE.includes(p.id)&&!p.bl,
   authorized:p=>!!p.uh&&p.economyClient&&economicSession(p)&&!banOf(p.uh)&&!(KICKED.get(p.uh)>Date.now())});
 setInterval(()=>runeClash.tick(),50).unref();
 setInterval(() => parties.tick(), 1000).unref();

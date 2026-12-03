@@ -23,7 +23,7 @@ function solidAt(arena,pt,r){
 }
 
 module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=>({id:p.id,nm:p.nm}),eligible=()=>true,
- identity=p=>p.acc||p.id,canEnterInterior=()=>false,now=Date.now,rng=Math.random,onResult=null,progression=null,config=DEFAULT_CONFIG}){
+ identity=p=>p.acc||p.id,sendLooks=()=>{},canEnterInterior=()=>false,now=Date.now,rng=Math.random,onResult=null,progression=null,config=DEFAULT_CONFIG}){
  const C=config,Q=C.queue,PL=C.player,STEP=C.tick_ms,DT=STEP/1000,E=C.energy||{max:100,damage:1,crystal:8};
  const queue=new Map(),matches=new Map(),members=new Map(),rates=new Map(),pidToUid=new Map(),waits=[];
  let nextId=1,lastRateSweep=0,tickCount=0,lastTickMs=0,maxTickMs=0;
@@ -295,7 +295,7 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
    if(e.bot){spawn(match,e);continue;}const p=players.get(e.pid);queue.delete(e.uid);members.set(e.uid,id);pidToUid.set(e.pid,e.uid);
    p.ctf=id;p.ctfQueued=false;p.in=0;p.il=null;p.hm=PL.hp;p.hp=PL.hp;p.mt=0;p.cy=0;p.ac=0;spawn(match,e);p.x=e.x;p.y=e.y;
   }
-  broadcastQueue();snapshot(match);return match;
+  broadcastQueue();for(const a of match.entries.values())for(const b of match.entries.values()){if(a===b||a.bot||b.bot)continue;const viewer=players.get(a.pid),other=players.get(b.pid);if(viewer&&other)sendLooks(viewer,other);}snapshot(match);return match;
  }
  function tryStart(){
   const t=now(),groups=new Map();
@@ -308,7 +308,7 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
  function rebind(p,uid){
   const match=matches.get(members.get(uid)),entry=match?.entries.get(uid);if(!entry||!entry.offline||!live(p)||!p.ok)return false;
   pidToUid.delete(entry.pid);entry.pid=p.id;entry.offline=false;entry.inputs=[];entry.ack=entry.seq;entry.lastInput=now();pidToUid.set(p.id,uid);
-  p.ctf=match.id;p.in=0;p.il=null;p.hm=PL.hp;p.hp=entry.hp;p.mt=0;p.cy=0;p.x=entry.x;p.y=entry.y;return true;
+  p.ctf=match.id;p.in=0;p.il=null;p.hm=PL.hp;p.hp=entry.hp;p.mt=0;p.cy=0;p.x=entry.x;p.y=entry.y;for(const e of match.entries.values()){if(e===entry||e.bot||e.offline)continue;const other=players.get(e.pid);if(other){sendLooks(p,other);sendLooks(other,p);}}return true;
  }
  function handle(p,m){
   if(!live(p))return;
