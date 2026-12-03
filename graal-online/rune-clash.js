@@ -69,13 +69,13 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
  function state(match,forUid){
   const t=now(),goal=C.modes[match.mode].goal,counts=teamCrystals(match);
   return {op:'state',match:match.id,mode:match.mode,size:match.size,ranked:match.ranked,practice:match.practice,bot_duel:match.botDuel,dummies:match.dummies,phase:match.phase,
-   arena:{id:match.arena.id,name:match.arena.name,w:match.arena.w,h:match.arena.h,tileset:match.arena.tileset,obstacles:match.arena.obstacles},
+   movement:{speed:PL.speed,diagonal:PL.diagonal_multiplier||1.2,radius:PL.radius,step_ms:STEP},arena:{id:match.arena.id,name:match.arena.name,w:match.arena.w,h:match.arena.h,tileset:match.arena.tileset,obstacles:match.arena.obstacles},
    crystals_team:counts,score:match.mode==="collector"?counts:match.score.map(Math.floor),objective: Objectives.packet(match),mode_name:C.modes[match.mode].name,goal,hold:match.hold?{team:match.hold.team,remaining:Math.max(0,match.hold.until-t)}:null,
    remaining:match.ends?Math.max(0,match.ends-t):0,wait:Math.max(0,match.until-t),winner:match.winner??-1,reason:match.reason||'',notice:match.notice||'',
    you:forUid?{team:match.entries.get(forUid)?.team,rune:match.entries.get(forUid)?.rune,
     energy:Math.round(match.entries.get(forUid)?.energy||0),energy_max:E.max,cd:{basic:Math.max(0,(match.entries.get(forUid)?.cd.basic||0)-t),special:Math.max(0,(match.entries.get(forUid)?.cd.special||0)-t),ultimate:Math.max(0,(match.entries.get(forUid)?.cd.ultimate||0)-t)}}:undefined,
    players:[...match.entries.values()].map(e=>({...viewPlayer(players.get(e.pid)||{id:e.pid,nm:e.nm}),id:e.pid,bot:!!e.bot,team:e.team,rune:e.rune,cosmetic:e.cosmetic||"",x:Math.round(e.x*10)/10,y:Math.round(e.y*10)/10,
-    hp:e.hp,hm:PL.hp,ack:e.ack,face:e.face,crystals:e.crystals,off:e.offline?1:0,inv:Math.max(0,e.invUntil-t),respawn:Math.max(0,e.respawnAt-t),
+    hp:e.hp,hm:PL.hp,ack:e.ack,face:e.face,move_speed:speedOf(e,t),crystals:e.crystals,off:e.offline?1:0,inv:Math.max(0,e.invUntil-t),respawn:Math.max(0,e.respawnAt-t),
     an:(e.hp<=0?'Hurt_':t<e.castUntil?'Attack_':e.dir.x||e.dir.y?'Run_':'Idle_')+FACES[e.face]})),
    clones:match.clones.map(({id,team,x,y})=>({id,team,x,y})),proj:match.proj.map(o=>({id:o.id,x:Math.round(o.x),y:Math.round(o.y),r:o.radius,team:o.team,el:o.el})),
    zones:match.zones.map(z=>({id:z.id,x:z.x,y:z.y,r:z.r,team:z.team,el:z.el,remaining:Math.max(0,z.until-t)})),
@@ -222,8 +222,8 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
    const c=e.bot?botInput(match,e,t):(e.inputs.length?e.inputs.pop():(t-(e.moveAt??-Infinity)<=150?e.moveCommand:null));e.inputs.length=0;e.dir={x:0,y:0};
    if(e.hp<=0){if(t>=e.respawnAt&&e.respawnAt)spawn(match,e);continue;}
    if(!c||e.offline)continue;
-   e.ack=c.seq;e.dir={x:c.x,y:c.y};if(c.x||c.y)e.face=faceOf(c.x,c.y);
-   const sp=speedOf(e,t);move(match,e,c.x*sp*DT,c.y*sp*DT);
+   e.ack=c.seq;e.dir={x:c.x,y:c.y};if(c.x||c.y)e.face=!e.bot&&c.x&&c.y?(c.x<0?(c.y>0?2:1):3):faceOf(c.x,c.y);
+   const diagonal=!e.bot&&c.x!==0&&c.y!==0?PL.diagonal_multiplier||1.2:1;const sp=speedOf(e,t)*diagonal;move(match,e,c.x*sp*DT,c.y*sp*DT);
   }
   match.proj=match.proj.filter(o=>{
    const dx=o.vx*DT,dy=o.vy*DT;o.x+=dx;o.y+=dy;o.left-=Math.hypot(dx,dy);

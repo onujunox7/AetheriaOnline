@@ -306,3 +306,13 @@ test('movement uses full configured speed through short packet gaps, newest inpu
  const expired=e.x;f.advance(300);assert.equal(e.x,expired);
  f.request(1,'move',{seq:3,dx:1,dy:0});f.advance(100);assert.equal(e.x,expired);
 });
+test('normal Aetheria walk: 125 cardinal, 150 diagonal, same diagonal facing, server speed contract',()=>{
+ const f=fixture(6);f.startMatch();const e=f.entry(1);
+ e.x=100;e.y=100;f.request(1,'move',{seq:1,dx:1,dy:0});f.advance(100);
+ assert.ok(Math.abs(e.x-112.5)<.001);
+ const x=e.x,y=e.y;f.request(1,'move',{seq:2,dx:-1,dy:1});f.advance(100);
+ assert.ok(Math.abs(Math.hypot(e.x-x,e.y-y)-15)<.001);
+ assert.equal(e.face,2);
+ const snap=f.latest();assert.equal(snap.movement.speed,125);assert.equal(snap.movement.diagonal,1.2);
+ assert.equal(snap.players.find(p=>p.id===1).move_speed,125);
+});
