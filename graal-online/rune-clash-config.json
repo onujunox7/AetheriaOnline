@@ -1,1147 +1,1604 @@
 {
-    "version":  1,
-    "_nota":  "Configuração versionada do Rune Clash; editar no servidor e reiniciar. Progressão e ranking permanecem desativados até validação PostgreSQL.",
-    "tick_ms":  50,
-    "snapshot_ms":  100,
-    "queue":  {
-                  "fill_wait_ms":  15000,
-                  "min_per_team":  3,
-                  "pick_ms":  12000,
-                  "countdown_ms":  3000,
-                  "afk_ms":  20000,
-                  "results_ms":  8000,
-                  "reconnect_ms":  30000
-              },
-    "player":  {
-                   "hp":  100,
-                   "speed":  125,
-                   "diagonal_multiplier": 1.2,
-                   "radius":  6,
-                   "respawn_ms":  5000,
-                   "spawn_invuln_ms":  2000
-               },
-    "energy":  {
-                   "max":  100,
-                   "damage":  1,
-                   "crystal":  8
-               },
-    "progression":  {
-                        "enabled":  false,
-                        "season":  "season-1"
-                    },
-    "ranked":  {
-                   "enabled":  false,
-                   "_nota":  "Habilitar somente após teste PostgreSQL e progression.enabled=true."
-               },
-    "scoring":  {
-                    "kill":  100,
-                    "assist":  50,
-                    "crystal":  20,
-                    "damage_per_point":  10,
-                    "assist_window_ms":  8000
-                },
-    "rewards":  {
-                    "win":  30,
-                    "draw":  15,
-                    "loss":  10,
-                    "mvp_bonus":  10,
-                    "_nota":  "Recompensas calculadas pelo servidor; concedidas somente após recibo transacional e com progressão habilitada. Salas privadas e treino não concedem moedas."
-                },
-    "modes":  {
-                  "collector":  {
-                                    "enabled":  true,
-                                    "name":  "Rune Collector",
-                                    "sizes":  [
-                                                  3,
-                                                  5
-                                              ],
-                                    "duration_ms":  300000,
-                                    "goal":  15,
-                                    "hold_ms":  15000,
-                                    "crystal_spawn_ms":  2000,
-                                    "crystal_max":  10,
-                                    "pickup_radius":  20,
-                                    "arenas":  [
-                                                   "floresta-perdida"
-                                               ]
-                                },
-                  "rune_battle":  {
-                                      "enabled":  true,
-                                      "name":  "Rune Battle",
-                                      "sizes":  [
-                                                    3,
-                                                    5
-                                                ],
-                                      "duration_ms":  240000,
-                                      "arenas":  [
-                                                     "floresta-perdida",
-                                                     "templo-do-tempo",
-                                                     "ruinas-vulcanicas",
-                                                     "castelo-congelado",
-                                                     "reino-celestial",
-                                                     "pantano-encantado"
-                                                 ],
-                                      "goal":  25
-                                  },
-                  "payload":  {
-                                  "enabled":  true,
-                                  "name":  "Payload",
-                                  "sizes":  [
-                                                3,
-                                                5
-                                            ],
-                                  "duration_ms":  240000,
-                                  "arenas":  [
-                                                 "floresta-perdida",
-                                                 "templo-do-tempo",
-                                                 "ruinas-vulcanicas",
-                                                 "castelo-congelado",
-                                                 "reino-celestial",
-                                                 "pantano-encantado"
-                                             ],
-                                  "goal":  100,
-                                  "radius":  85,
-                                  "speed":  0.035
-                              },
-                  "portal_control":  {
-                                         "enabled":  true,
-                                         "name":  "Portal Control",
-                                         "sizes":  [
-                                                       3,
-                                                       5
-                                                   ],
-                                         "duration_ms":  240000,
-                                         "arenas":  [
-                                                        "floresta-perdida",
-                                                        "templo-do-tempo",
-                                                        "ruinas-vulcanicas",
-                                                        "castelo-congelado",
-                                                        "reino-celestial",
-                                                        "pantano-encantado"
-                                                    ],
-                                         "goal":  150,
-                                         "radius":  68,
-                                         "capture_s":  3,
-                                         "rate":  1,
-                                         "rotate_ms":  30000
-                                     },
-                  "guardian_clash":  {
-                                         "enabled":  true,
-                                         "name":  "Guardian Clash",
-                                         "sizes":  [
-                                                       3,
-                                                       5
-                                                   ],
-                                         "duration_ms":  240000,
-                                         "arenas":  [
-                                                        "floresta-perdida",
-                                                        "templo-do-tempo",
-                                                        "ruinas-vulcanicas",
-                                                        "castelo-congelado",
-                                                        "reino-celestial",
-                                                        "pantano-encantado"
-                                                    ],
-                                         "goal":  300,
-                                         "guardian_hp":  300,
-                                         "max_power":  8,
-                                         "spawn_ms":  2200,
-                                         "radius":  95,
-                                         "base_damage":  3,
-                                         "power_damage":  2
-                                     },
-                  "crown_clash":  {
-                                      "enabled":  true,
-                                      "name":  "Crown Clash",
-                                      "sizes":  [
-                                                    3,
-                                                    5
-                                                ],
-                                      "duration_ms":  240000,
-                                      "arenas":  [
-                                                     "floresta-perdida",
-                                                     "templo-do-tempo",
-                                                     "ruinas-vulcanicas",
-                                                     "castelo-congelado",
-                                                     "reino-celestial",
-                                                     "pantano-encantado"
-                                                 ],
-                                      "goal":  90,
-                                      "pickup_radius":  24,
-                                      "rate":  1
-                                  }
-              },
-    "arenas":  {
-                   "floresta-perdida":  {
-                                            "name":  "Floresta Perdida",
-                                            "w":  1280,
-                                            "h":  768,
-                                            "tileset":  "floresta",
-                                            "max_players":  10,
-                                            "obstacles":  [
-                                                              {
-                                                                  "x":  300,
-                                                                  "y":  260,
-                                                                  "w":  80,
-                                                                  "h":  60
-                                                              },
-                                                              {
-                                                                  "x":  900,
-                                                                  "y":  260,
-                                                                  "w":  80,
-                                                                  "h":  60
-                                                              },
-                                                              {
-                                                                  "x":  300,
-                                                                  "y":  448,
-                                                                  "w":  80,
-                                                                  "h":  60
-                                                              },
-                                                              {
-                                                                  "x":  900,
-                                                                  "y":  448,
-                                                                  "w":  80,
-                                                                  "h":  60
-                                                              },
-                                                              {
-                                                                  "x":  600,
-                                                                  "y":  120,
-                                                                  "w":  80,
-                                                                  "h":  50
-                                                              },
-                                                              {
-                                                                  "x":  600,
-                                                                  "y":  598,
-                                                                  "w":  80,
-                                                                  "h":  50
-                                                              }
-                                                          ],
-                                            "spawns":  [
-                                                           [
-                                                               {
-                                                                   "x":  96,
-                                                                   "y":  300
-                                                               },
-                                                               {
-                                                                   "x":  96,
-                                                                   "y":  384
-                                                               },
-                                                               {
-                                                                   "x":  96,
-                                                                   "y":  468
-                                                               },
-                                                               {
-                                                                   "x":  140,
-                                                                   "y":  340
-                                                               },
-                                                               {
-                                                                   "x":  140,
-                                                                   "y":  428
-                                                               }
-                                                           ],
-                                                           [
-                                                               {
-                                                                   "x":  1184,
-                                                                   "y":  300
-                                                               },
-                                                               {
-                                                                   "x":  1184,
-                                                                   "y":  384
-                                                               },
-                                                               {
-                                                                   "x":  1184,
-                                                                   "y":  468
-                                                               },
-                                                               {
-                                                                   "x":  1140,
-                                                                   "y":  340
-                                                               },
-                                                               {
-                                                                   "x":  1140,
-                                                                   "y":  428
-                                                               }
-                                                           ]
-                                                       ],
-                                            "crystal_spots":  [
-                                                                  {
-                                                                      "x":  640,
-                                                                      "y":  384
-                                                                  },
-                                                                  {
-                                                                      "x":  640,
-                                                                      "y":  240
-                                                                  },
-                                                                  {
-                                                                      "x":  640,
-                                                                      "y":  528
-                                                                  },
-                                                                  {
-                                                                      "x":  460,
-                                                                      "y":  384
-                                                                  },
-                                                                  {
-                                                                      "x":  820,
-                                                                      "y":  384
-                                                                  },
-                                                                  {
-                                                                      "x":  200,
-                                                                      "y":  150
-                                                                  },
-                                                                  {
-                                                                      "x":  1080,
-                                                                      "y":  150
-                                                                  },
-                                                                  {
-                                                                      "x":  200,
-                                                                      "y":  618
-                                                                  },
-                                                                  {
-                                                                      "x":  1080,
-                                                                      "y":  618
-                                                                  }
-                                                              ]
-                                        },
-                   "templo-do-tempo":  {
-                                           "name":  "Templo do Tempo",
-                                           "w":  1280,
-                                           "h":  768,
-                                           "tileset":  "templo",
-                                           "max_players":  10,
-                                           "obstacles":  [
-                                                             {
-                                                                 "x":  360,
-                                                                 "y":  150,
-                                                                 "w":  100,
-                                                                 "h":  110
-                                                             },
-                                                             {
-                                                                 "x":  820,
-                                                                 "y":  150,
-                                                                 "w":  100,
-                                                                 "h":  110
-                                                             },
-                                                             {
-                                                                 "x":  360,
-                                                                 "y":  508,
-                                                                 "w":  100,
-                                                                 "h":  110
-                                                             },
-                                                             {
-                                                                 "x":  820,
-                                                                 "y":  508,
-                                                                 "w":  100,
-                                                                 "h":  110
-                                                             },
-                                                             {
-                                                                 "x":  602,
-                                                                 "y":  286,
-                                                                 "w":  76,
-                                                                 "h":  42
-                                                             },
-                                                             {
-                                                                 "x":  602,
-                                                                 "y":  440,
-                                                                 "w":  76,
-                                                                 "h":  42
-                                                             }
-                                                         ],
-                                           "spawns":  [
-                                                          [
-                                                              {
-                                                                  "x":  96,
-                                                                  "y":  300
-                                                              },
-                                                              {
-                                                                  "x":  96,
-                                                                  "y":  384
-                                                              },
-                                                              {
-                                                                  "x":  96,
-                                                                  "y":  468
-                                                              },
-                                                              {
-                                                                  "x":  140,
-                                                                  "y":  340
-                                                              },
-                                                              {
-                                                                  "x":  140,
-                                                                  "y":  428
-                                                              }
-                                                          ],
-                                                          [
-                                                              {
-                                                                  "x":  1184,
-                                                                  "y":  300
-                                                              },
-                                                              {
-                                                                  "x":  1184,
-                                                                  "y":  384
-                                                              },
-                                                              {
-                                                                  "x":  1184,
-                                                                  "y":  468
-                                                              },
-                                                              {
-                                                                  "x":  1140,
-                                                                  "y":  340
-                                                              },
-                                                              {
-                                                                  "x":  1140,
-                                                                  "y":  428
-                                                              }
-                                                          ]
-                                                      ],
-                                           "crystal_spots":  [
-                                                                 {
-                                                                     "x":  640,
-                                                                     "y":  384
-                                                                 },
-                                                                 {
-                                                                     "x":  640,
-                                                                     "y":  240
-                                                                 },
-                                                                 {
-                                                                     "x":  640,
-                                                                     "y":  528
-                                                                 },
-                                                                 {
-                                                                     "x":  460,
-                                                                     "y":  384
-                                                                 },
-                                                                 {
-                                                                     "x":  820,
-                                                                     "y":  384
-                                                                 },
-                                                                 {
-                                                                     "x":  200,
-                                                                     "y":  150
-                                                                 },
-                                                                 {
-                                                                     "x":  1080,
-                                                                     "y":  150
-                                                                 },
-                                                                 {
-                                                                     "x":  200,
-                                                                     "y":  618
-                                                                 },
-                                                                 {
-                                                                     "x":  1080,
-                                                                     "y":  618
-                                                                 }
-                                                             ]
-                                       },
-                   "ruinas-vulcanicas":  {
-                                             "name":  "Ruínas Vulcânicas",
-                                             "w":  1280,
-                                             "h":  768,
-                                             "tileset":  "vulcao",
-                                             "max_players":  10,
-                                             "obstacles":  [
-                                                               {
-                                                                   "x":  250,
-                                                                   "y":  205,
-                                                                   "w":  120,
-                                                                   "h":  90
-                                                               },
-                                                               {
-                                                                   "x":  910,
-                                                                   "y":  205,
-                                                                   "w":  120,
-                                                                   "h":  90
-                                                               },
-                                                               {
-                                                                   "x":  250,
-                                                                   "y":  473,
-                                                                   "w":  120,
-                                                                   "h":  90
-                                                               },
-                                                               {
-                                                                   "x":  910,
-                                                                   "y":  473,
-                                                                   "w":  120,
-                                                                   "h":  90
-                                                               },
-                                                               {
-                                                                   "x":  570,
-                                                                   "y":  120,
-                                                                   "w":  140,
-                                                                   "h":  55
-                                                               },
-                                                               {
-                                                                   "x":  570,
-                                                                   "y":  593,
-                                                                   "w":  140,
-                                                                   "h":  55
-                                                               }
-                                                           ],
-                                             "spawns":  [
-                                                            [
-                                                                {
-                                                                    "x":  96,
-                                                                    "y":  300
-                                                                },
-                                                                {
-                                                                    "x":  96,
-                                                                    "y":  384
-                                                                },
-                                                                {
-                                                                    "x":  96,
-                                                                    "y":  468
-                                                                },
-                                                                {
-                                                                    "x":  140,
-                                                                    "y":  340
-                                                                },
-                                                                {
-                                                                    "x":  140,
-                                                                    "y":  428
-                                                                }
-                                                            ],
-                                                            [
-                                                                {
-                                                                    "x":  1184,
-                                                                    "y":  300
-                                                                },
-                                                                {
-                                                                    "x":  1184,
-                                                                    "y":  384
-                                                                },
-                                                                {
-                                                                    "x":  1184,
-                                                                    "y":  468
-                                                                },
-                                                                {
-                                                                    "x":  1140,
-                                                                    "y":  340
-                                                                },
-                                                                {
-                                                                    "x":  1140,
-                                                                    "y":  428
-                                                                }
-                                                            ]
-                                                        ],
-                                             "crystal_spots":  [
-                                                                   {
-                                                                       "x":  640,
-                                                                       "y":  384
-                                                                   },
-                                                                   {
-                                                                       "x":  640,
-                                                                       "y":  240
-                                                                   },
-                                                                   {
-                                                                       "x":  640,
-                                                                       "y":  528
-                                                                   },
-                                                                   {
-                                                                       "x":  460,
-                                                                       "y":  384
-                                                                   },
-                                                                   {
-                                                                       "x":  820,
-                                                                       "y":  384
-                                                                   },
-                                                                   {
-                                                                       "x":  200,
-                                                                       "y":  150
-                                                                   },
-                                                                   {
-                                                                       "x":  1080,
-                                                                       "y":  150
-                                                                   },
-                                                                   {
-                                                                       "x":  200,
-                                                                       "y":  618
-                                                                   },
-                                                                   {
-                                                                       "x":  1080,
-                                                                       "y":  618
-                                                                   }
-                                                               ]
-                                         },
-                   "castelo-congelado":  {
-                                             "name":  "Castelo Congelado",
-                                             "w":  1280,
-                                             "h":  768,
-                                             "tileset":  "gelo",
-                                             "max_players":  10,
-                                             "obstacles":  [
-                                                               {
-                                                                   "x":  350,
-                                                                   "y":  240,
-                                                                   "w":  60,
-                                                                   "h":  85
-                                                               },
-                                                               {
-                                                                   "x":  870,
-                                                                   "y":  240,
-                                                                   "w":  60,
-                                                                   "h":  85
-                                                               },
-                                                               {
-                                                                   "x":  350,
-                                                                   "y":  443,
-                                                                   "w":  60,
-                                                                   "h":  85
-                                                               },
-                                                               {
-                                                                   "x":  870,
-                                                                   "y":  443,
-                                                                   "w":  60,
-                                                                   "h":  85
-                                                               },
-                                                               {
-                                                                   "x":  590,
-                                                                   "y":  95,
-                                                                   "w":  100,
-                                                                   "h":  75
-                                                               },
-                                                               {
-                                                                   "x":  590,
-                                                                   "y":  598,
-                                                                   "w":  100,
-                                                                   "h":  75
-                                                               }
-                                                           ],
-                                             "spawns":  [
-                                                            [
-                                                                {
-                                                                    "x":  96,
-                                                                    "y":  300
-                                                                },
-                                                                {
-                                                                    "x":  96,
-                                                                    "y":  384
-                                                                },
-                                                                {
-                                                                    "x":  96,
-                                                                    "y":  468
-                                                                },
-                                                                {
-                                                                    "x":  140,
-                                                                    "y":  340
-                                                                },
-                                                                {
-                                                                    "x":  140,
-                                                                    "y":  428
-                                                                }
-                                                            ],
-                                                            [
-                                                                {
-                                                                    "x":  1184,
-                                                                    "y":  300
-                                                                },
-                                                                {
-                                                                    "x":  1184,
-                                                                    "y":  384
-                                                                },
-                                                                {
-                                                                    "x":  1184,
-                                                                    "y":  468
-                                                                },
-                                                                {
-                                                                    "x":  1140,
-                                                                    "y":  340
-                                                                },
-                                                                {
-                                                                    "x":  1140,
-                                                                    "y":  428
-                                                                }
-                                                            ]
-                                                        ],
-                                             "crystal_spots":  [
-                                                                   {
-                                                                       "x":  640,
-                                                                       "y":  384
-                                                                   },
-                                                                   {
-                                                                       "x":  640,
-                                                                       "y":  240
-                                                                   },
-                                                                   {
-                                                                       "x":  640,
-                                                                       "y":  528
-                                                                   },
-                                                                   {
-                                                                       "x":  460,
-                                                                       "y":  384
-                                                                   },
-                                                                   {
-                                                                       "x":  820,
-                                                                       "y":  384
-                                                                   },
-                                                                   {
-                                                                       "x":  200,
-                                                                       "y":  150
-                                                                   },
-                                                                   {
-                                                                       "x":  1080,
-                                                                       "y":  150
-                                                                   },
-                                                                   {
-                                                                       "x":  200,
-                                                                       "y":  618
-                                                                   },
-                                                                   {
-                                                                       "x":  1080,
-                                                                       "y":  618
-                                                                   }
-                                                               ]
-                                         },
-                   "reino-celestial":  {
-                                           "name":  "Reino Celestial",
-                                           "w":  1280,
-                                           "h":  768,
-                                           "tileset":  "ceu",
-                                           "max_players":  10,
-                                           "obstacles":  [
-                                                             {
-                                                                 "x":  240,
-                                                                 "y":  280,
-                                                                 "w":  60,
-                                                                 "h":  70
-                                                             },
-                                                             {
-                                                                 "x":  980,
-                                                                 "y":  280,
-                                                                 "w":  60,
-                                                                 "h":  70
-                                                             },
-                                                             {
-                                                                 "x":  240,
-                                                                 "y":  418,
-                                                                 "w":  60,
-                                                                 "h":  70
-                                                             },
-                                                             {
-                                                                 "x":  980,
-                                                                 "y":  418,
-                                                                 "w":  60,
-                                                                 "h":  70
-                                                             },
-                                                             {
-                                                                 "x":  600,
-                                                                 "y":  150,
-                                                                 "w":  80,
-                                                                 "h":  50
-                                                             },
-                                                             {
-                                                                 "x":  600,
-                                                                 "y":  568,
-                                                                 "w":  80,
-                                                                 "h":  50
-                                                             }
-                                                         ],
-                                           "spawns":  [
-                                                          [
-                                                              {
-                                                                  "x":  96,
-                                                                  "y":  300
-                                                              },
-                                                              {
-                                                                  "x":  96,
-                                                                  "y":  384
-                                                              },
-                                                              {
-                                                                  "x":  96,
-                                                                  "y":  468
-                                                              },
-                                                              {
-                                                                  "x":  140,
-                                                                  "y":  340
-                                                              },
-                                                              {
-                                                                  "x":  140,
-                                                                  "y":  428
-                                                              }
-                                                          ],
-                                                          [
-                                                              {
-                                                                  "x":  1184,
-                                                                  "y":  300
-                                                              },
-                                                              {
-                                                                  "x":  1184,
-                                                                  "y":  384
-                                                              },
-                                                              {
-                                                                  "x":  1184,
-                                                                  "y":  468
-                                                              },
-                                                              {
-                                                                  "x":  1140,
-                                                                  "y":  340
-                                                              },
-                                                              {
-                                                                  "x":  1140,
-                                                                  "y":  428
-                                                              }
-                                                          ]
-                                                      ],
-                                           "crystal_spots":  [
-                                                                 {
-                                                                     "x":  640,
-                                                                     "y":  384
-                                                                 },
-                                                                 {
-                                                                     "x":  640,
-                                                                     "y":  240
-                                                                 },
-                                                                 {
-                                                                     "x":  640,
-                                                                     "y":  528
-                                                                 },
-                                                                 {
-                                                                     "x":  460,
-                                                                     "y":  384
-                                                                 },
-                                                                 {
-                                                                     "x":  820,
-                                                                     "y":  384
-                                                                 },
-                                                                 {
-                                                                     "x":  200,
-                                                                     "y":  150
-                                                                 },
-                                                                 {
-                                                                     "x":  1080,
-                                                                     "y":  150
-                                                                 },
-                                                                 {
-                                                                     "x":  200,
-                                                                     "y":  618
-                                                                 },
-                                                                 {
-                                                                     "x":  1080,
-                                                                     "y":  618
-                                                                 }
-                                                             ]
-                                       },
-                   "pantano-encantado":  {
-                                             "name":  "Pântano Encantado",
-                                             "w":  1280,
-                                             "h":  768,
-                                             "tileset":  "pantano",
-                                             "max_players":  10,
-                                             "obstacles":  [
-                                                               {
-                                                                   "x":  330,
-                                                                   "y":  130,
-                                                                   "w":  110,
-                                                                   "h":  90
-                                                               },
-                                                               {
-                                                                   "x":  840,
-                                                                   "y":  130,
-                                                                   "w":  110,
-                                                                   "h":  90
-                                                               },
-                                                               {
-                                                                   "x":  330,
-                                                                   "y":  548,
-                                                                   "w":  110,
-                                                                   "h":  90
-                                                               },
-                                                               {
-                                                                   "x":  840,
-                                                                   "y":  548,
-                                                                   "w":  110,
-                                                                   "h":  90
-                                                               },
-                                                               {
-                                                                   "x":  550,
-                                                                   "y":  190,
-                                                                   "w":  180,
-                                                                   "h":  36
-                                                               },
-                                                               {
-                                                                   "x":  550,
-                                                                   "y":  542,
-                                                                   "w":  180,
-                                                                   "h":  36
-                                                               }
-                                                           ],
-                                             "spawns":  [
-                                                            [
-                                                                {
-                                                                    "x":  96,
-                                                                    "y":  300
-                                                                },
-                                                                {
-                                                                    "x":  96,
-                                                                    "y":  384
-                                                                },
-                                                                {
-                                                                    "x":  96,
-                                                                    "y":  468
-                                                                },
-                                                                {
-                                                                    "x":  140,
-                                                                    "y":  340
-                                                                },
-                                                                {
-                                                                    "x":  140,
-                                                                    "y":  428
-                                                                }
-                                                            ],
-                                                            [
-                                                                {
-                                                                    "x":  1184,
-                                                                    "y":  300
-                                                                },
-                                                                {
-                                                                    "x":  1184,
-                                                                    "y":  384
-                                                                },
-                                                                {
-                                                                    "x":  1184,
-                                                                    "y":  468
-                                                                },
-                                                                {
-                                                                    "x":  1140,
-                                                                    "y":  340
-                                                                },
-                                                                {
-                                                                    "x":  1140,
-                                                                    "y":  428
-                                                                }
-                                                            ]
-                                                        ],
-                                             "crystal_spots":  [
-                                                                   {
-                                                                       "x":  640,
-                                                                       "y":  384
-                                                                   },
-                                                                   {
-                                                                       "x":  640,
-                                                                       "y":  240
-                                                                   },
-                                                                   {
-                                                                       "x":  640,
-                                                                       "y":  528
-                                                                   },
-                                                                   {
-                                                                       "x":  460,
-                                                                       "y":  384
-                                                                   },
-                                                                   {
-                                                                       "x":  820,
-                                                                       "y":  384
-                                                                   },
-                                                                   {
-                                                                       "x":  200,
-                                                                       "y":  150
-                                                                   },
-                                                                   {
-                                                                       "x":  1080,
-                                                                       "y":  150
-                                                                   },
-                                                                   {
-                                                                       "x":  200,
-                                                                       "y":  618
-                                                                   },
-                                                                   {
-                                                                       "x":  1080,
-                                                                       "y":  618
-                                                                   }
-                                                               ]
-                                         }
-               },
-    "runes":  {
-                  "ignis":  {
-                                "name":  "Ignis",
-                                "element":  "fire",
-                                "enabled":  true,
-                                "desc":  "Fogo: esfera flamejante e area de fogo temporaria.",
-                                "basic":  {
-                                              "kind":  "projectile",
-                                              "cooldown_ms":  600,
-                                              "speed":  280,
-                                              "range":  320,
-                                              "radius":  9,
-                                              "damage":  12
-                                          },
-                                "special":  {
-                                                "kind":  "zone",
-                                                "cooldown_ms":  9000,
-                                                "range":  200,
-                                                "radius":  60,
-                                                "duration_ms":  4000,
-                                                "tick_ms":  500,
-                                                "damage":  6
-                                            },
-                                "ultimate":  {
-                                                 "kind":  "zone",
-                                                 "cooldown_ms":  18000,
-                                                 "range":  220,
-                                                 "radius":  95,
-                                                 "duration_ms":  4000,
-                                                 "tick_ms":  500,
-                                                 "damage":  10
-                                             }
-                            },
-                  "glacius":  {
-                                  "name":  "Glacius",
-                                  "element":  "ice",
-                                  "enabled":  true,
-                                  "desc":  "Gelo: projetil congelante e parede de gelo.",
-                                  "basic":  {
-                                                "kind":  "projectile",
-                                                "cooldown_ms":  800,
-                                                "speed":  240,
-                                                "range":  300,
-                                                "radius":  9,
-                                                "damage":  10,
-                                                "slow":  {
-                                                             "mul":  0.6,
-                                                             "ms":  1500
-                                                         }
-                                            },
-                                  "special":  {
-                                                  "kind":  "wall",
-                                                  "cooldown_ms":  10000,
-                                                  "range":  90,
-                                                  "segments":  3,
-                                                  "spacing":  24,
-                                                  "radius":  14,
-                                                  "duration_ms":  4000
-                                              },
-                                  "ultimate":  {
-                                                   "kind":  "zone",
-                                                   "cooldown_ms":  18000,
-                                                   "range":  180,
-                                                   "radius":  80,
-                                                   "duration_ms":  3500,
-                                                   "tick_ms":  500,
-                                                   "damage":  4,
-                                                   "slow":  {
-                                                                "mul":  0.15,
-                                                                "ms":  650
-                                                            }
-                                               }
-                              },
-                  "zephyr":  {
-                                 "name":  "Zephyr",
-                                 "element":  "wind",
-                                 "enabled":  true,
-                                 "desc":  "Vento: rajada que empurra e deslocamento rapido.",
-                                 "basic":  {
-                                               "kind":  "projectile",
-                                               "cooldown_ms":  500,
-                                               "speed":  360,
-                                               "range":  260,
-                                               "radius":  9,
-                                               "damage":  8,
-                                               "push":  22
-                                           },
-                                 "special":  {
-                                                 "kind":  "dash",
-                                                 "cooldown_ms":  6000,
-                                                 "distance":  120
-                                             },
-                                 "ultimate":  {
-                                                  "kind":  "zone",
-                                                  "cooldown_ms":  18000,
-                                                  "range":  200,
-                                                  "radius":  90,
-                                                  "duration_ms":  3500,
-                                                  "tick_ms":  500,
-                                                  "damage":  6,
-                                                  "pull":  22
-                                              }
-                             },
-                  "terra":  {
-                                "name":  "Terra",
-                                "element":  "stone",
-                                "enabled":  true,
-                                "desc":  "Pedra: energia terrestre pesada e barreira de pedra.",
-                                "basic":  {
-                                              "kind":  "projectile",
-                                              "cooldown_ms":  900,
-                                              "speed":  200,
-                                              "range":  280,
-                                              "radius":  12,
-                                              "damage":  16
-                                          },
-                                "special":  {
-                                                "kind":  "wall",
-                                                "cooldown_ms":  12000,
-                                                "range":  80,
-                                                "segments":  3,
-                                                "spacing":  28,
-                                                "radius":  16,
-                                                "duration_ms":  6000
-                                            },
-                                "ultimate":  {
-                                                 "kind":  "fortress",
-                                                 "cooldown_ms":  22000,
-                                                 "segments":  12,
-                                                 "ring":  48,
-                                                 "radius":  13,
-                                                 "duration_ms":  4500,
-                                                 "protect_ms":  1300
-                                             }
-                            },
-                  "umbra":  {
-                                "name":  "Umbra",
-                                "element":  "shadow",
-                                "enabled":  true,
-                                "desc":  "Sombra: esfera, clone ilusório e dimensão sombria.",
-                                "basic":  {
-                                              "kind":  "projectile",
-                                              "cooldown_ms":  700,
-                                              "speed":  270,
-                                              "range":  300,
-                                              "radius":  10,
-                                              "damage":  11
-                                          },
-                                "special":  {
-                                                "kind":  "clone",
-                                                "cooldown_ms":  10000,
-                                                "distance":  58,
-                                                "duration_ms":  4000
-                                            },
-                                "ultimate":  {
-                                                 "kind":  "zone",
-                                                 "cooldown_ms":  20000,
-                                                 "range":  110,
-                                                 "radius":  105,
-                                                 "duration_ms":  4500,
-                                                 "tick_ms":  500,
-                                                 "damage":  7,
-                                                 "slow":  {
-                                                              "mul":  0.55,
-                                                              "ms":  650
-                                                          }
-                                             }
-                            },
-                  "lux":  {
-                              "name":  "Lux",
-                              "element":  "light",
-                              "enabled":  true,
-                              "desc":  "Luz: energia, cura aliada e santuário de proteção.",
-                              "basic":  {
-                                            "kind":  "projectile",
-                                            "cooldown_ms":  750,
-                                            "speed":  290,
-                                            "range":  300,
-                                            "radius":  9,
-                                            "damage":  9
-                                        },
-                              "special":  {
-                                              "kind":  "heal",
-                                              "cooldown_ms":  9500,
-                                              "radius":  105,
-                                              "heal":  25
-                                          },
-                              "ultimate":  {
-                                               "kind":  "sanctuary",
-                                               "cooldown_ms":  20000,
-                                               "radius":  110,
-                                               "duration_ms":  5000,
-                                               "tick_ms":  500,
-                                               "heal":  4,
-                                               "protect_ms":  650
-                                           }
-                          }
-              }
+  "version": 1,
+  "_nota": "Configuração versionada do Rune Clash; editar no servidor e reiniciar. Progressão e ranking permanecem desativados até validação PostgreSQL.",
+  "tick_ms": 50,
+  "snapshot_ms": 100,
+  "queue": {
+    "fill_wait_ms": 15000,
+    "min_per_team": 3,
+    "pick_ms": 12000,
+    "countdown_ms": 3000,
+    "afk_ms": 20000,
+    "results_ms": 8000,
+    "reconnect_ms": 30000
+  },
+  "player": {
+    "hp": 100,
+    "speed": 125,
+    "diagonal_multiplier": 1.2,
+    "radius": 6,
+    "respawn_ms": 5000,
+    "spawn_invuln_ms": 2000
+  },
+  "energy": {
+    "max": 100,
+    "damage": 1,
+    "crystal": 8
+  },
+  "progression": {
+    "enabled": false,
+    "season": "season-1"
+  },
+  "ranked": {
+    "enabled": false,
+    "_nota": "Habilitar somente após teste PostgreSQL e progression.enabled=true."
+  },
+  "scoring": {
+    "kill": 100,
+    "assist": 50,
+    "crystal": 20,
+    "damage_per_point": 10,
+    "assist_window_ms": 8000
+  },
+  "rewards": {
+    "win": 30,
+    "draw": 15,
+    "loss": 10,
+    "mvp_bonus": 10,
+    "_nota": "Recompensas calculadas pelo servidor; concedidas somente após recibo transacional e com progressão habilitada. Salas privadas e treino não concedem moedas."
+  },
+  "modes": {
+    "collector": {
+      "enabled": true,
+      "name": "Rune Collector",
+      "sizes": [
+        3,
+        5
+      ],
+      "duration_ms": 300000,
+      "goal": 15,
+      "hold_ms": 15000,
+      "crystal_spawn_ms": 2000,
+      "crystal_max": 10,
+      "pickup_radius": 20,
+      "arenas": [
+        "floresta-perdida"
+      ]
+    },
+    "rune_battle": {
+      "enabled": true,
+      "name": "Rune Battle",
+      "sizes": [
+        3,
+        5
+      ],
+      "duration_ms": 240000,
+      "arenas": [
+        "floresta-perdida",
+        "templo-do-tempo",
+        "ruinas-vulcanicas",
+        "castelo-congelado",
+        "reino-celestial",
+        "pantano-encantado"
+      ],
+      "goal": 25
+    },
+    "payload": {
+      "enabled": true,
+      "name": "Payload",
+      "sizes": [
+        3,
+        5
+      ],
+      "duration_ms": 240000,
+      "arenas": [
+        "floresta-perdida",
+        "templo-do-tempo",
+        "ruinas-vulcanicas",
+        "castelo-congelado",
+        "reino-celestial",
+        "pantano-encantado"
+      ],
+      "goal": 100,
+      "radius": 85,
+      "speed": 0.035
+    },
+    "portal_control": {
+      "enabled": true,
+      "name": "Portal Control",
+      "sizes": [
+        3,
+        5
+      ],
+      "duration_ms": 240000,
+      "arenas": [
+        "floresta-perdida",
+        "templo-do-tempo",
+        "ruinas-vulcanicas",
+        "castelo-congelado",
+        "reino-celestial",
+        "pantano-encantado"
+      ],
+      "goal": 150,
+      "radius": 68,
+      "capture_s": 3,
+      "rate": 1,
+      "rotate_ms": 30000
+    },
+    "guardian_clash": {
+      "enabled": true,
+      "name": "Guardian Clash",
+      "sizes": [
+        3,
+        5
+      ],
+      "duration_ms": 240000,
+      "arenas": [
+        "floresta-perdida",
+        "templo-do-tempo",
+        "ruinas-vulcanicas",
+        "castelo-congelado",
+        "reino-celestial",
+        "pantano-encantado"
+      ],
+      "goal": 300,
+      "guardian_hp": 300,
+      "max_power": 8,
+      "spawn_ms": 2200,
+      "radius": 95,
+      "base_damage": 3,
+      "power_damage": 2
+    },
+    "crown_clash": {
+      "enabled": true,
+      "name": "Crown Clash",
+      "sizes": [
+        3,
+        5
+      ],
+      "duration_ms": 240000,
+      "arenas": [
+        "floresta-perdida",
+        "templo-do-tempo",
+        "ruinas-vulcanicas",
+        "castelo-congelado",
+        "reino-celestial",
+        "pantano-encantado"
+      ],
+      "goal": 90,
+      "pickup_radius": 24,
+      "rate": 1
+    }
+  },
+  "arenas": {
+    "floresta-perdida": {
+      "name": "Floresta Perdida",
+      "w": 1280,
+      "h": 768,
+      "tileset": "floresta",
+      "max_players": 10,
+      "obstacles": [
+        {
+          "x": 334,
+          "y": 495,
+          "w": 54,
+          "h": 44
+        },
+        {
+          "x": 338,
+          "y": 220,
+          "w": 54,
+          "h": 44
+        },
+        {
+          "x": 392,
+          "y": 472,
+          "w": 54,
+          "h": 44
+        },
+        {
+          "x": 396,
+          "y": 243,
+          "w": 54,
+          "h": 44
+        },
+        {
+          "x": 830,
+          "y": 243,
+          "w": 54,
+          "h": 44
+        },
+        {
+          "x": 834,
+          "y": 472,
+          "w": 54,
+          "h": 44
+        },
+        {
+          "x": 888,
+          "y": 220,
+          "w": 54,
+          "h": 44
+        },
+        {
+          "x": 892,
+          "y": 495,
+          "w": 54,
+          "h": 44
+        },
+        {
+          "x": 620,
+          "y": 316,
+          "w": 40,
+          "h": 28
+        },
+        {
+          "x": 620,
+          "y": 444,
+          "w": 40,
+          "h": 28
+        },
+        {
+          "x": 136,
+          "y": 128,
+          "w": 104,
+          "h": 8
+        },
+        {
+          "x": 136,
+          "y": 136,
+          "w": 96,
+          "h": 8
+        },
+        {
+          "x": 136,
+          "y": 144,
+          "w": 88,
+          "h": 8
+        },
+        {
+          "x": 136,
+          "y": 616,
+          "w": 88,
+          "h": 8
+        },
+        {
+          "x": 136,
+          "y": 624,
+          "w": 96,
+          "h": 8
+        },
+        {
+          "x": 136,
+          "y": 632,
+          "w": 104,
+          "h": 8
+        },
+        {
+          "x": 144,
+          "y": 120,
+          "w": 112,
+          "h": 8
+        },
+        {
+          "x": 144,
+          "y": 152,
+          "w": 80,
+          "h": 8
+        },
+        {
+          "x": 144,
+          "y": 608,
+          "w": 80,
+          "h": 8
+        },
+        {
+          "x": 144,
+          "y": 640,
+          "w": 112,
+          "h": 8
+        },
+        {
+          "x": 152,
+          "y": 112,
+          "w": 128,
+          "h": 8
+        },
+        {
+          "x": 152,
+          "y": 160,
+          "w": 64,
+          "h": 8
+        },
+        {
+          "x": 152,
+          "y": 600,
+          "w": 64,
+          "h": 8
+        },
+        {
+          "x": 152,
+          "y": 648,
+          "w": 128,
+          "h": 8
+        },
+        {
+          "x": 160,
+          "y": 168,
+          "w": 48,
+          "h": 8
+        },
+        {
+          "x": 160,
+          "y": 592,
+          "w": 48,
+          "h": 8
+        },
+        {
+          "x": 168,
+          "y": 104,
+          "w": 128,
+          "h": 8
+        },
+        {
+          "x": 168,
+          "y": 656,
+          "w": 128,
+          "h": 8
+        },
+        {
+          "x": 176,
+          "y": 176,
+          "w": 16,
+          "h": 8
+        },
+        {
+          "x": 176,
+          "y": 584,
+          "w": 16,
+          "h": 8
+        },
+        {
+          "x": 184,
+          "y": 96,
+          "w": 128,
+          "h": 8
+        },
+        {
+          "x": 184,
+          "y": 664,
+          "w": 128,
+          "h": 8
+        },
+        {
+          "x": 200,
+          "y": 88,
+          "w": 120,
+          "h": 8
+        },
+        {
+          "x": 200,
+          "y": 672,
+          "w": 120,
+          "h": 8
+        },
+        {
+          "x": 216,
+          "y": 72,
+          "w": 120,
+          "h": 8
+        },
+        {
+          "x": 216,
+          "y": 80,
+          "w": 112,
+          "h": 8
+        },
+        {
+          "x": 216,
+          "y": 680,
+          "w": 112,
+          "h": 8
+        },
+        {
+          "x": 216,
+          "y": 688,
+          "w": 120,
+          "h": 8
+        },
+        {
+          "x": 224,
+          "y": 64,
+          "w": 112,
+          "h": 8
+        },
+        {
+          "x": 224,
+          "y": 696,
+          "w": 112,
+          "h": 8
+        },
+        {
+          "x": 232,
+          "y": 56,
+          "w": 96,
+          "h": 8
+        },
+        {
+          "x": 232,
+          "y": 704,
+          "w": 96,
+          "h": 8
+        },
+        {
+          "x": 240,
+          "y": 48,
+          "w": 72,
+          "h": 8
+        },
+        {
+          "x": 240,
+          "y": 712,
+          "w": 72,
+          "h": 8
+        },
+        {
+          "x": 256,
+          "y": 40,
+          "w": 40,
+          "h": 8
+        },
+        {
+          "x": 256,
+          "y": 720,
+          "w": 40,
+          "h": 8
+        },
+        {
+          "x": 944,
+          "y": 64,
+          "w": 112,
+          "h": 8
+        },
+        {
+          "x": 944,
+          "y": 72,
+          "w": 120,
+          "h": 8
+        },
+        {
+          "x": 944,
+          "y": 688,
+          "w": 120,
+          "h": 8
+        },
+        {
+          "x": 944,
+          "y": 696,
+          "w": 112,
+          "h": 8
+        },
+        {
+          "x": 952,
+          "y": 56,
+          "w": 96,
+          "h": 8
+        },
+        {
+          "x": 952,
+          "y": 80,
+          "w": 112,
+          "h": 8
+        },
+        {
+          "x": 952,
+          "y": 680,
+          "w": 112,
+          "h": 8
+        },
+        {
+          "x": 952,
+          "y": 704,
+          "w": 96,
+          "h": 8
+        },
+        {
+          "x": 960,
+          "y": 88,
+          "w": 120,
+          "h": 8
+        },
+        {
+          "x": 960,
+          "y": 672,
+          "w": 120,
+          "h": 8
+        },
+        {
+          "x": 968,
+          "y": 48,
+          "w": 72,
+          "h": 8
+        },
+        {
+          "x": 968,
+          "y": 96,
+          "w": 128,
+          "h": 8
+        },
+        {
+          "x": 968,
+          "y": 664,
+          "w": 128,
+          "h": 8
+        },
+        {
+          "x": 968,
+          "y": 712,
+          "w": 72,
+          "h": 8
+        },
+        {
+          "x": 984,
+          "y": 40,
+          "w": 40,
+          "h": 8
+        },
+        {
+          "x": 984,
+          "y": 104,
+          "w": 128,
+          "h": 8
+        },
+        {
+          "x": 984,
+          "y": 656,
+          "w": 128,
+          "h": 8
+        },
+        {
+          "x": 984,
+          "y": 720,
+          "w": 40,
+          "h": 8
+        },
+        {
+          "x": 1000,
+          "y": 112,
+          "w": 128,
+          "h": 8
+        },
+        {
+          "x": 1000,
+          "y": 648,
+          "w": 128,
+          "h": 8
+        },
+        {
+          "x": 1024,
+          "y": 120,
+          "w": 112,
+          "h": 8
+        },
+        {
+          "x": 1024,
+          "y": 640,
+          "w": 112,
+          "h": 8
+        },
+        {
+          "x": 1040,
+          "y": 128,
+          "w": 104,
+          "h": 8
+        },
+        {
+          "x": 1040,
+          "y": 632,
+          "w": 104,
+          "h": 8
+        },
+        {
+          "x": 1048,
+          "y": 136,
+          "w": 96,
+          "h": 8
+        },
+        {
+          "x": 1048,
+          "y": 624,
+          "w": 96,
+          "h": 8
+        },
+        {
+          "x": 1056,
+          "y": 144,
+          "w": 88,
+          "h": 8
+        },
+        {
+          "x": 1056,
+          "y": 152,
+          "w": 80,
+          "h": 8
+        },
+        {
+          "x": 1056,
+          "y": 608,
+          "w": 80,
+          "h": 8
+        },
+        {
+          "x": 1056,
+          "y": 616,
+          "w": 88,
+          "h": 8
+        },
+        {
+          "x": 1064,
+          "y": 160,
+          "w": 64,
+          "h": 8
+        },
+        {
+          "x": 1064,
+          "y": 600,
+          "w": 64,
+          "h": 8
+        },
+        {
+          "x": 1072,
+          "y": 168,
+          "w": 48,
+          "h": 8
+        },
+        {
+          "x": 1072,
+          "y": 592,
+          "w": 48,
+          "h": 8
+        },
+        {
+          "x": 1088,
+          "y": 176,
+          "w": 16,
+          "h": 8
+        },
+        {
+          "x": 1088,
+          "y": 584,
+          "w": 16,
+          "h": 8
+        }
+      ],
+      "spawns": [
+        [
+          {
+            "x": 96,
+            "y": 300
+          },
+          {
+            "x": 96,
+            "y": 384
+          },
+          {
+            "x": 96,
+            "y": 468
+          },
+          {
+            "x": 140,
+            "y": 340
+          },
+          {
+            "x": 140,
+            "y": 428
+          }
+        ],
+        [
+          {
+            "x": 1184,
+            "y": 300
+          },
+          {
+            "x": 1184,
+            "y": 384
+          },
+          {
+            "x": 1184,
+            "y": 468
+          },
+          {
+            "x": 1140,
+            "y": 340
+          },
+          {
+            "x": 1140,
+            "y": 428
+          }
+        ]
+      ],
+      "crystal_spots": [
+        {
+          "x": 640,
+          "y": 384
+        },
+        {
+          "x": 640,
+          "y": 240
+        },
+        {
+          "x": 640,
+          "y": 528
+        },
+        {
+          "x": 460,
+          "y": 384
+        },
+        {
+          "x": 820,
+          "y": 384
+        },
+        {
+          "x": 230,
+          "y": 210
+        },
+        {
+          "x": 1050,
+          "y": 210
+        },
+        {
+          "x": 230,
+          "y": 558
+        },
+        {
+          "x": 1050,
+          "y": 558
+        }
+      ],
+      "layout": "reference_forest_v2"
+    },
+    "templo-do-tempo": {
+      "name": "Templo do Tempo",
+      "w": 1280,
+      "h": 768,
+      "tileset": "templo",
+      "max_players": 10,
+      "obstacles": [
+        {
+          "x": 360,
+          "y": 150,
+          "w": 100,
+          "h": 110
+        },
+        {
+          "x": 820,
+          "y": 150,
+          "w": 100,
+          "h": 110
+        },
+        {
+          "x": 360,
+          "y": 508,
+          "w": 100,
+          "h": 110
+        },
+        {
+          "x": 820,
+          "y": 508,
+          "w": 100,
+          "h": 110
+        },
+        {
+          "x": 602,
+          "y": 286,
+          "w": 76,
+          "h": 42
+        },
+        {
+          "x": 602,
+          "y": 440,
+          "w": 76,
+          "h": 42
+        }
+      ],
+      "spawns": [
+        [
+          {
+            "x": 96,
+            "y": 300
+          },
+          {
+            "x": 96,
+            "y": 384
+          },
+          {
+            "x": 96,
+            "y": 468
+          },
+          {
+            "x": 140,
+            "y": 340
+          },
+          {
+            "x": 140,
+            "y": 428
+          }
+        ],
+        [
+          {
+            "x": 1184,
+            "y": 300
+          },
+          {
+            "x": 1184,
+            "y": 384
+          },
+          {
+            "x": 1184,
+            "y": 468
+          },
+          {
+            "x": 1140,
+            "y": 340
+          },
+          {
+            "x": 1140,
+            "y": 428
+          }
+        ]
+      ],
+      "crystal_spots": [
+        {
+          "x": 640,
+          "y": 384
+        },
+        {
+          "x": 640,
+          "y": 240
+        },
+        {
+          "x": 640,
+          "y": 528
+        },
+        {
+          "x": 460,
+          "y": 384
+        },
+        {
+          "x": 820,
+          "y": 384
+        },
+        {
+          "x": 200,
+          "y": 150
+        },
+        {
+          "x": 1080,
+          "y": 150
+        },
+        {
+          "x": 200,
+          "y": 618
+        },
+        {
+          "x": 1080,
+          "y": 618
+        }
+      ]
+    },
+    "ruinas-vulcanicas": {
+      "name": "Ruínas Vulcânicas",
+      "w": 1280,
+      "h": 768,
+      "tileset": "vulcao",
+      "max_players": 10,
+      "obstacles": [
+        {
+          "x": 250,
+          "y": 205,
+          "w": 120,
+          "h": 90
+        },
+        {
+          "x": 910,
+          "y": 205,
+          "w": 120,
+          "h": 90
+        },
+        {
+          "x": 250,
+          "y": 473,
+          "w": 120,
+          "h": 90
+        },
+        {
+          "x": 910,
+          "y": 473,
+          "w": 120,
+          "h": 90
+        },
+        {
+          "x": 570,
+          "y": 120,
+          "w": 140,
+          "h": 55
+        },
+        {
+          "x": 570,
+          "y": 593,
+          "w": 140,
+          "h": 55
+        }
+      ],
+      "spawns": [
+        [
+          {
+            "x": 96,
+            "y": 300
+          },
+          {
+            "x": 96,
+            "y": 384
+          },
+          {
+            "x": 96,
+            "y": 468
+          },
+          {
+            "x": 140,
+            "y": 340
+          },
+          {
+            "x": 140,
+            "y": 428
+          }
+        ],
+        [
+          {
+            "x": 1184,
+            "y": 300
+          },
+          {
+            "x": 1184,
+            "y": 384
+          },
+          {
+            "x": 1184,
+            "y": 468
+          },
+          {
+            "x": 1140,
+            "y": 340
+          },
+          {
+            "x": 1140,
+            "y": 428
+          }
+        ]
+      ],
+      "crystal_spots": [
+        {
+          "x": 640,
+          "y": 384
+        },
+        {
+          "x": 640,
+          "y": 240
+        },
+        {
+          "x": 640,
+          "y": 528
+        },
+        {
+          "x": 460,
+          "y": 384
+        },
+        {
+          "x": 820,
+          "y": 384
+        },
+        {
+          "x": 200,
+          "y": 150
+        },
+        {
+          "x": 1080,
+          "y": 150
+        },
+        {
+          "x": 200,
+          "y": 618
+        },
+        {
+          "x": 1080,
+          "y": 618
+        }
+      ]
+    },
+    "castelo-congelado": {
+      "name": "Castelo Congelado",
+      "w": 1280,
+      "h": 768,
+      "tileset": "gelo",
+      "max_players": 10,
+      "obstacles": [
+        {
+          "x": 350,
+          "y": 240,
+          "w": 60,
+          "h": 85
+        },
+        {
+          "x": 870,
+          "y": 240,
+          "w": 60,
+          "h": 85
+        },
+        {
+          "x": 350,
+          "y": 443,
+          "w": 60,
+          "h": 85
+        },
+        {
+          "x": 870,
+          "y": 443,
+          "w": 60,
+          "h": 85
+        },
+        {
+          "x": 590,
+          "y": 95,
+          "w": 100,
+          "h": 75
+        },
+        {
+          "x": 590,
+          "y": 598,
+          "w": 100,
+          "h": 75
+        }
+      ],
+      "spawns": [
+        [
+          {
+            "x": 96,
+            "y": 300
+          },
+          {
+            "x": 96,
+            "y": 384
+          },
+          {
+            "x": 96,
+            "y": 468
+          },
+          {
+            "x": 140,
+            "y": 340
+          },
+          {
+            "x": 140,
+            "y": 428
+          }
+        ],
+        [
+          {
+            "x": 1184,
+            "y": 300
+          },
+          {
+            "x": 1184,
+            "y": 384
+          },
+          {
+            "x": 1184,
+            "y": 468
+          },
+          {
+            "x": 1140,
+            "y": 340
+          },
+          {
+            "x": 1140,
+            "y": 428
+          }
+        ]
+      ],
+      "crystal_spots": [
+        {
+          "x": 640,
+          "y": 384
+        },
+        {
+          "x": 640,
+          "y": 240
+        },
+        {
+          "x": 640,
+          "y": 528
+        },
+        {
+          "x": 460,
+          "y": 384
+        },
+        {
+          "x": 820,
+          "y": 384
+        },
+        {
+          "x": 200,
+          "y": 150
+        },
+        {
+          "x": 1080,
+          "y": 150
+        },
+        {
+          "x": 200,
+          "y": 618
+        },
+        {
+          "x": 1080,
+          "y": 618
+        }
+      ]
+    },
+    "reino-celestial": {
+      "name": "Reino Celestial",
+      "w": 1280,
+      "h": 768,
+      "tileset": "ceu",
+      "max_players": 10,
+      "obstacles": [
+        {
+          "x": 240,
+          "y": 280,
+          "w": 60,
+          "h": 70
+        },
+        {
+          "x": 980,
+          "y": 280,
+          "w": 60,
+          "h": 70
+        },
+        {
+          "x": 240,
+          "y": 418,
+          "w": 60,
+          "h": 70
+        },
+        {
+          "x": 980,
+          "y": 418,
+          "w": 60,
+          "h": 70
+        },
+        {
+          "x": 600,
+          "y": 150,
+          "w": 80,
+          "h": 50
+        },
+        {
+          "x": 600,
+          "y": 568,
+          "w": 80,
+          "h": 50
+        }
+      ],
+      "spawns": [
+        [
+          {
+            "x": 96,
+            "y": 300
+          },
+          {
+            "x": 96,
+            "y": 384
+          },
+          {
+            "x": 96,
+            "y": 468
+          },
+          {
+            "x": 140,
+            "y": 340
+          },
+          {
+            "x": 140,
+            "y": 428
+          }
+        ],
+        [
+          {
+            "x": 1184,
+            "y": 300
+          },
+          {
+            "x": 1184,
+            "y": 384
+          },
+          {
+            "x": 1184,
+            "y": 468
+          },
+          {
+            "x": 1140,
+            "y": 340
+          },
+          {
+            "x": 1140,
+            "y": 428
+          }
+        ]
+      ],
+      "crystal_spots": [
+        {
+          "x": 640,
+          "y": 384
+        },
+        {
+          "x": 640,
+          "y": 240
+        },
+        {
+          "x": 640,
+          "y": 528
+        },
+        {
+          "x": 460,
+          "y": 384
+        },
+        {
+          "x": 820,
+          "y": 384
+        },
+        {
+          "x": 200,
+          "y": 150
+        },
+        {
+          "x": 1080,
+          "y": 150
+        },
+        {
+          "x": 200,
+          "y": 618
+        },
+        {
+          "x": 1080,
+          "y": 618
+        }
+      ]
+    },
+    "pantano-encantado": {
+      "name": "Pântano Encantado",
+      "w": 1280,
+      "h": 768,
+      "tileset": "pantano",
+      "max_players": 10,
+      "obstacles": [
+        {
+          "x": 330,
+          "y": 130,
+          "w": 110,
+          "h": 90
+        },
+        {
+          "x": 840,
+          "y": 130,
+          "w": 110,
+          "h": 90
+        },
+        {
+          "x": 330,
+          "y": 548,
+          "w": 110,
+          "h": 90
+        },
+        {
+          "x": 840,
+          "y": 548,
+          "w": 110,
+          "h": 90
+        },
+        {
+          "x": 550,
+          "y": 190,
+          "w": 180,
+          "h": 36
+        },
+        {
+          "x": 550,
+          "y": 542,
+          "w": 180,
+          "h": 36
+        }
+      ],
+      "spawns": [
+        [
+          {
+            "x": 96,
+            "y": 300
+          },
+          {
+            "x": 96,
+            "y": 384
+          },
+          {
+            "x": 96,
+            "y": 468
+          },
+          {
+            "x": 140,
+            "y": 340
+          },
+          {
+            "x": 140,
+            "y": 428
+          }
+        ],
+        [
+          {
+            "x": 1184,
+            "y": 300
+          },
+          {
+            "x": 1184,
+            "y": 384
+          },
+          {
+            "x": 1184,
+            "y": 468
+          },
+          {
+            "x": 1140,
+            "y": 340
+          },
+          {
+            "x": 1140,
+            "y": 428
+          }
+        ]
+      ],
+      "crystal_spots": [
+        {
+          "x": 640,
+          "y": 384
+        },
+        {
+          "x": 640,
+          "y": 240
+        },
+        {
+          "x": 640,
+          "y": 528
+        },
+        {
+          "x": 460,
+          "y": 384
+        },
+        {
+          "x": 820,
+          "y": 384
+        },
+        {
+          "x": 200,
+          "y": 150
+        },
+        {
+          "x": 1080,
+          "y": 150
+        },
+        {
+          "x": 200,
+          "y": 618
+        },
+        {
+          "x": 1080,
+          "y": 618
+        }
+      ]
+    }
+  },
+  "runes": {
+    "ignis": {
+      "name": "Ignis",
+      "element": "fire",
+      "enabled": true,
+      "desc": "Fogo: esfera flamejante e area de fogo temporaria.",
+      "basic": {
+        "kind": "projectile",
+        "cooldown_ms": 600,
+        "speed": 280,
+        "range": 320,
+        "radius": 9,
+        "damage": 12
+      },
+      "special": {
+        "kind": "zone",
+        "cooldown_ms": 9000,
+        "range": 200,
+        "radius": 60,
+        "duration_ms": 4000,
+        "tick_ms": 500,
+        "damage": 6
+      },
+      "ultimate": {
+        "kind": "zone",
+        "cooldown_ms": 18000,
+        "range": 220,
+        "radius": 95,
+        "duration_ms": 4000,
+        "tick_ms": 500,
+        "damage": 10
+      }
+    },
+    "glacius": {
+      "name": "Glacius",
+      "element": "ice",
+      "enabled": true,
+      "desc": "Gelo: projetil congelante e parede de gelo.",
+      "basic": {
+        "kind": "projectile",
+        "cooldown_ms": 800,
+        "speed": 240,
+        "range": 300,
+        "radius": 9,
+        "damage": 10,
+        "slow": {
+          "mul": 0.6,
+          "ms": 1500
+        }
+      },
+      "special": {
+        "kind": "wall",
+        "cooldown_ms": 10000,
+        "range": 90,
+        "segments": 3,
+        "spacing": 24,
+        "radius": 14,
+        "duration_ms": 4000
+      },
+      "ultimate": {
+        "kind": "zone",
+        "cooldown_ms": 18000,
+        "range": 180,
+        "radius": 80,
+        "duration_ms": 3500,
+        "tick_ms": 500,
+        "damage": 4,
+        "slow": {
+          "mul": 0.15,
+          "ms": 650
+        }
+      }
+    },
+    "zephyr": {
+      "name": "Zephyr",
+      "element": "wind",
+      "enabled": true,
+      "desc": "Vento: rajada que empurra e deslocamento rapido.",
+      "basic": {
+        "kind": "projectile",
+        "cooldown_ms": 500,
+        "speed": 360,
+        "range": 260,
+        "radius": 9,
+        "damage": 8,
+        "push": 22
+      },
+      "special": {
+        "kind": "dash",
+        "cooldown_ms": 6000,
+        "distance": 120
+      },
+      "ultimate": {
+        "kind": "zone",
+        "cooldown_ms": 18000,
+        "range": 200,
+        "radius": 90,
+        "duration_ms": 3500,
+        "tick_ms": 500,
+        "damage": 6,
+        "pull": 22
+      }
+    },
+    "terra": {
+      "name": "Terra",
+      "element": "stone",
+      "enabled": true,
+      "desc": "Pedra: energia terrestre pesada e barreira de pedra.",
+      "basic": {
+        "kind": "projectile",
+        "cooldown_ms": 900,
+        "speed": 200,
+        "range": 280,
+        "radius": 12,
+        "damage": 16
+      },
+      "special": {
+        "kind": "wall",
+        "cooldown_ms": 12000,
+        "range": 80,
+        "segments": 3,
+        "spacing": 28,
+        "radius": 16,
+        "duration_ms": 6000
+      },
+      "ultimate": {
+        "kind": "fortress",
+        "cooldown_ms": 22000,
+        "segments": 12,
+        "ring": 48,
+        "radius": 13,
+        "duration_ms": 4500,
+        "protect_ms": 1300
+      }
+    },
+    "umbra": {
+      "name": "Umbra",
+      "element": "shadow",
+      "enabled": true,
+      "desc": "Sombra: esfera, clone ilusório e dimensão sombria.",
+      "basic": {
+        "kind": "projectile",
+        "cooldown_ms": 700,
+        "speed": 270,
+        "range": 300,
+        "radius": 10,
+        "damage": 11
+      },
+      "special": {
+        "kind": "clone",
+        "cooldown_ms": 10000,
+        "distance": 58,
+        "duration_ms": 4000
+      },
+      "ultimate": {
+        "kind": "zone",
+        "cooldown_ms": 20000,
+        "range": 110,
+        "radius": 105,
+        "duration_ms": 4500,
+        "tick_ms": 500,
+        "damage": 7,
+        "slow": {
+          "mul": 0.55,
+          "ms": 650
+        }
+      }
+    },
+    "lux": {
+      "name": "Lux",
+      "element": "light",
+      "enabled": true,
+      "desc": "Luz: energia, cura aliada e santuário de proteção.",
+      "basic": {
+        "kind": "projectile",
+        "cooldown_ms": 750,
+        "speed": 290,
+        "range": 300,
+        "radius": 9,
+        "damage": 9
+      },
+      "special": {
+        "kind": "heal",
+        "cooldown_ms": 9500,
+        "radius": 105,
+        "heal": 25
+      },
+      "ultimate": {
+        "kind": "sanctuary",
+        "cooldown_ms": 20000,
+        "radius": 110,
+        "duration_ms": 5000,
+        "tick_ms": 500,
+        "heal": 4,
+        "protect_ms": 650
+      }
+    }
+  }
 }

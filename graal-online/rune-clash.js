@@ -69,7 +69,7 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
  function state(match,forUid){
   const t=now(),goal=C.modes[match.mode].goal,counts=teamCrystals(match);
   return {op:'state',match:match.id,mode:match.mode,size:match.size,ranked:match.ranked,practice:match.practice,bot_duel:match.botDuel,dummies:match.dummies,phase:match.phase,
-   movement:{speed:PL.speed,diagonal:PL.diagonal_multiplier||1.2,radius:PL.radius,step_ms:STEP},arena:{id:match.arena.id,name:match.arena.name,w:match.arena.w,h:match.arena.h,tileset:match.arena.tileset,obstacles:match.arena.obstacles},
+   movement:{speed:PL.speed,diagonal:PL.diagonal_multiplier||1.2,radius:PL.radius,step_ms:STEP},arena:{id:match.arena.id,name:match.arena.name,w:match.arena.w,h:match.arena.h,tileset:match.arena.tileset,layout:match.arena.layout||"",obstacles:match.arena.obstacles},
    crystals_team:counts,score:match.mode==="collector"?counts:match.score.map(Math.floor),objective: Objectives.packet(match),mode_name:C.modes[match.mode].name,goal,hold:match.hold?{team:match.hold.team,remaining:Math.max(0,match.hold.until-t)}:null,
    remaining:match.ends?Math.max(0,match.ends-t):0,wait:Math.max(0,match.until-t),winner:match.winner??-1,reason:match.reason||'',notice:match.notice||'',
    you:forUid?{team:match.entries.get(forUid)?.team,rune:match.entries.get(forUid)?.rune,
