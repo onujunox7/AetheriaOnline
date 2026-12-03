@@ -57,7 +57,7 @@ test('cancelar fila; modo desativado, tamanho invalido e ranqueada recusados; se
 test('movimento e do servidor: limites, obstaculos, replay e coordenadas forjadas',()=>{
  const f=fixture(6);f.startMatch();const e=f.entry(1);
  const obstacle=f.config.arenas['floresta-perdida'].obstacles[0];
- e.x=obstacle.x-14;e.y=obstacle.y+30;
+ e.x=obstacle.x-14;e.y=obstacle.y+obstacle.h/2;
  for(let i=0;i<30;i++)f.step(1,1,0);
  assert.ok(e.x<=obstacle.x-f.config.player.radius+.01,'atravessou obstaculo');
  const x=e.x;f.request(1,'move',{seq:1,dx:1,dy:0,x:99999,y:99999});f.advance(50);assert.equal(e.x,x);
@@ -315,4 +315,11 @@ test('normal Aetheria walk: 125 cardinal, 150 diagonal, same diagonal facing, se
  assert.equal(e.face,2);
  const snap=f.latest();assert.equal(snap.movement.speed,125);assert.equal(snap.movement.diagonal,1.2);
  assert.equal(snap.players.find(p=>p.id===1).move_speed,125);
+});
+test('forest grid: swim areas are not solid, trees/fences/shrubs/stumps are solid; water walk is slower',()=>{
+ const a=CONFIG.arenas['floresta-perdida'];assert.equal(a.layout,'forest_grid_v3');assert.ok(a.water.length>0);
+ const p={x:232,y:116};assert.ok(create.isWater('floresta-perdida',p));assert.equal(create.isBlocked('floresta-perdida',p),false);
+ for(const pt of [{x:128,y:264},{x:353,y:255},{x:640,y:92},{x:640,y:330}])assert.ok(create.isBlocked('floresta-perdida',pt),JSON.stringify(pt));
+ const f=fixture(6);f.startMatch();const e=f.entry(1);e.x=p.x;e.y=p.y;f.request(1,'move',{seq:1,dx:1,dy:0});f.advance(100);assert.ok(Math.abs(e.x-p.x-9)<.001);
+ assert.equal(f.latest().players.find(p=>p.id===1).swimming,true);
 });
