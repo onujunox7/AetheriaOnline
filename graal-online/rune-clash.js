@@ -8,6 +8,7 @@ const Objectives=require('./rune-clash-objectives');
 const {randomUUID}=require('node:crypto');
 const FORWARD = [{x:0,y:-1},{x:-1,y:0},{x:0,y:1},{x:1,y:0}];
 const FACES = ['Up','Left','Down','Right'];
+const WALK_FRONT=[4.5,3.5,-0.5],WALK_BACK=[4.5,2.5,0.5]; // GPlayer.HB_PS / HB_P
 const clamp = (v,a,b) => Math.max(a,Math.min(b,v));
 const dist = (a,b) => Math.hypot(a.x-b.x,a.y-b.y);
 const faceOf = (x,y) => Math.abs(x)>=Math.abs(y) ? (x<0?1:3) : (y<0?0:2);
@@ -17,6 +18,12 @@ function rectHit(pt,o,r){
  return (pt.x-nx)**2+(pt.y-ny)**2<r*r-1e-8;
 }
 function inWater(arena,p){return (arena.water||[]).some(o=>p.x>=o.x&&p.x<o.x+o.w&&p.y>=o.y&&p.y<o.y+o.h);}
+function walkBlocked(arena,p,hb){
+ if(!Number.isFinite(p.x)||!Number.isFinite(p.y))return true;
+ const left=p.x-hb[0],right=p.x+hb[0],top=p.y-hb[2]-hb[1],bottom=p.y-hb[2]+hb[1];
+ if(left<0||top<0||right>=arena.w||bottom>=arena.h)return true;
+ return arena.obstacles.some(o=>right>=o.x&&left<o.x+o.w&&bottom>=o.y&&top<o.y+o.h);
+}
 function solidAt(arena,pt,r){
  if(!Number.isFinite(pt.x)||!Number.isFinite(pt.y))return true;
  if(pt.x<r||pt.y<r||pt.x>arena.w-r||pt.y>arena.h-r)return true;
@@ -46,15 +53,34 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
 
  // ---------- geometria / movimento ----------
  const barrierAt=(match,pt,r)=>match.barriers.some(b=>Math.hypot(pt.x-b.x,pt.y-b.y)<b.r+r);
- function blockedFor(match,entry,pt){
-  if(solidAt(match.arena,pt,PL.radius))return true;
+ function blockedFor(match,entry,pt,hb=entry.face!==0&&!walkBlocked(match.arena,entry,WALK_FRONT)?WALK_FRONT:WALK_BACK){
+  if(walkBlocked(match.arena,pt,hb))return true;
   return !barrierAt(match,entry,PL.radius)&&barrierAt(match,pt,PL.radius); // dentro de barreira recem-criada pode sair
  }
  function move(match,entry,dx,dy){
-  const steps=Math.max(1,Math.ceil(Math.max(Math.abs(dx),Math.abs(dy))/3));
+  const hb=entry.face!==0&&!walkBlocked(match.arena,entry,WALK_FRONT)?WALK_FRONT:WALK_BACK;
+  const steps=Math.max(1,Math.ceil(Math.hypot(dx,dy)/2.5));
   for(let i=0;i<steps;i++){
-   const x=entry.x+dx/steps;if(!blockedFor(match,entry,{x,y:entry.y}))entry.x=x;
-   const y=entry.y+dy/steps;if(!blockedFor(match,entry,{x:entry.x,y}))entry.y=y;
+   const sx=dx/steps,sy=dy/steps;
+   const x=entry.x+sx,okx=!blockedFor(match,entry,{x,y:entry.y},hb);if(okx)entry.x=x;
+   const y=entry.y+sy,oky=!blockedFor(match,entry,{x:entry.x,y},hb);if(oky)entry.y=y;
+   if((sx!==0&&sy===0&&!okx)||(sy!==0&&sx===0&&!oky)){
+    const length=Math.hypot(sx,sy),side={x:-sy/length,y:sx/length},target={x:entry.x+sx,y:entry.y+sy};let sign=0;
+    for(let distance=1;distance<=12;distance++){
+     const plus=!blockedFor(match,entry,{x:target.x+side.x*distance,y:target.y+side.y*distance},hb);
+     const minus=!blockedFor(match,entry,{x:target.x-side.x*distance,y:target.y-side.y*distance},hb);
+     if(plus&&minus)break;
+     if(plus||minus){sign=plus?1:-1;break;}
+    }
+    if(sign){
+     const advance=length*0.70710678,next={x:entry.x+side.x*sign*advance,y:entry.y+side.y*sign*advance};
+     if(!blockedFor(match,entry,next,hb)){
+      Object.assign(entry,next);
+      const forward={x:next.x+sx/length*advance,y:next.y+sy/length*advance};
+      if(!blockedFor(match,entry,forward,hb))Object.assign(entry,forward);
+     }
+    }
+   }
   }
  }
  const speedOf=(entry,t)=>PL.speed*(t<entry.slowUntil?entry.slowMul:1);
@@ -70,7 +96,7 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
  function state(match,forUid){
   const t=now(),goal=C.modes[match.mode].goal,counts=teamCrystals(match);
   return {op:'state',match:match.id,mode:match.mode,size:match.size,ranked:match.ranked,practice:match.practice,bot_duel:match.botDuel,dummies:match.dummies,phase:match.phase,
-   movement:{speed:PL.speed,diagonal:PL.diagonal_multiplier||1.2,radius:PL.radius,step_ms:STEP},arena:{id:match.arena.id,name:match.arena.name,w:match.arena.w,h:match.arena.h,tileset:match.arena.tileset,layout:match.arena.layout||"",obstacles:match.arena.obstacles,water:match.arena.water||[]},
+   movement:{profile:'zelda',speed:PL.speed,diagonal:PL.diagonal_multiplier||1.2,radius:PL.radius,step_ms:STEP},arena:{id:match.arena.id,name:match.arena.name,w:match.arena.w,h:match.arena.h,tileset:match.arena.tileset,layout:match.arena.layout||"",obstacles:match.arena.obstacles,water:match.arena.water||[]},
    crystals_team:counts,score:match.mode==="collector"?counts:match.score.map(Math.floor),objective: Objectives.packet(match),mode_name:C.modes[match.mode].name,goal,hold:match.hold?{team:match.hold.team,remaining:Math.max(0,match.hold.until-t)}:null,
    remaining:match.ends?Math.max(0,match.ends-t):0,wait:Math.max(0,match.until-t),winner:match.winner??-1,reason:match.reason||'',notice:match.notice||'',
    you:forUid?{team:match.entries.get(forUid)?.team,rune:match.entries.get(forUid)?.rune,
@@ -223,8 +249,12 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
    const c=e.bot?botInput(match,e,t):(e.inputs.length?e.inputs.pop():(t-(e.moveAt??-Infinity)<=150?e.moveCommand:null));e.inputs.length=0;e.dir={x:0,y:0};
    if(e.hp<=0){if(t>=e.respawnAt&&e.respawnAt)spawn(match,e);continue;}
    if(!c||e.offline)continue;
-   e.ack=c.seq;e.dir={x:c.x,y:c.y};if(c.x||c.y)e.face=!e.bot&&c.x&&c.y?(c.x<0?(c.y>0?2:1):3):faceOf(c.x,c.y);
-   const diagonal=!e.bot&&c.x!==0&&c.y!==0?PL.diagonal_multiplier||1.2:1;const sp=speedOf(e,t)*diagonal*(inWater(match.arena,e)?0.72:1);move(match,e,c.x*sp*DT,c.y*sp*DT);
+    e.ack=c.seq;e.dir={x:c.x,y:c.y};
+    if(c.x||c.y){
+     const fx=c.analog&&Math.abs(c.x)<Math.abs(c.y)*0.4142?0:c.x,fy=c.analog&&Math.abs(c.y)<Math.abs(c.x)*0.4142?0:c.y;
+     e.face=!e.bot&&fx&&fy?(fx<0?(fy>0?2:1):3):faceOf(fx,fy);
+    }
+    const diagonal=!e.bot&&!c.analog&&c.x!==0&&c.y!==0?PL.diagonal_multiplier||1.2:1;const sp=speedOf(e,t)*diagonal*(inWater(match.arena,e)?0.72:1);move(match,e,c.x*sp*DT,c.y*sp*DT);
   }
   match.proj=match.proj.filter(o=>{
    const dx=o.vx*DT,dy=o.vy*DT;o.x+=dx;o.y+=dy;o.left-=Math.hypot(dx,dy);
@@ -378,7 +408,7 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
   if(match.phase!=='playing')return;
   if(m.op==='move'){
    if(!Number.isSafeInteger(m.seq)||m.seq<=entry.seq||m.seq>2147483647||!Number.isFinite(m.dx)||!Number.isFinite(m.dy)||Math.abs(m.dx)>1||Math.abs(m.dy)>1||entry.hp<=0)return;
-   const l=Math.max(1,Math.hypot(m.dx,m.dy));entry.seq=m.seq;if(l>1||Math.hypot(m.dx,m.dy)>.01)entry.lastInput=t;entry.moveAt=t;entry.moveCommand={seq:m.seq,x:m.dx/l,y:m.dy/l};entry.inputs.length=0;entry.inputs.push(entry.moveCommand);
+    const l=Math.max(1,Math.hypot(m.dx,m.dy));entry.seq=m.seq;if(l>1||Math.hypot(m.dx,m.dy)>.01)entry.lastInput=t;entry.moveAt=t;entry.moveCommand={seq:m.seq,x:m.dx/l,y:m.dy/l,analog:m.analog===true};entry.inputs.length=0;entry.inputs.push(entry.moveCommand);
   }else if(m.op==='cast')cast(match,entry,m,t);
  }
  function tick(){

@@ -56,13 +56,13 @@ test('cancelar fila; modo desativado, tamanho invalido e ranqueada recusados; se
 
 test('movimento e do servidor: limites, obstaculos, replay e coordenadas forjadas',()=>{
  const f=fixture(6);f.startMatch();const e=f.entry(1);
- const obstacle=f.config.arenas['floresta-perdida'].obstacles[0];
+ const obstacle={x:350,y:240,w:60,h:85};f.match().arena.obstacles=[obstacle];
  e.x=obstacle.x-14;e.y=obstacle.y+obstacle.h/2;
  for(let i=0;i<30;i++)f.step(1,1,0);
- assert.ok(e.x<=obstacle.x-f.config.player.radius+.01,'atravessou obstaculo');
+ assert.ok(e.x<obstacle.x-4.5,'atravessou obstaculo');
  const x=e.x;f.request(1,'move',{seq:1,dx:1,dy:0,x:99999,y:99999});f.advance(50);assert.equal(e.x,x);
  f.request(1,'move',{seq:9999,dx:Infinity,dy:0});f.advance(50);assert.equal(e.x,x);
- for(let i=0;i<400;i++)f.step(1,0,-1);assert.ok(e.y>=f.config.player.radius);
+ for(let i=0;i<400;i++)f.step(1,0,-1);assert.ok(e.y>=3,'limite do corpo de costas do GPlayer');
 });
 
 test('habilidades: recarga validada no servidor; projetil fere inimigo e nao aliado; parede bloqueia',()=>{
@@ -295,7 +295,7 @@ test('bot duel disconnect and timeout do not leave orphan matches or persist res
 });
 test('movement uses full configured speed through short packet gaps, newest input wins and stale input expires',()=>{
  const f=fixture(6);f.startMatch();const e=f.entry(1);
- e.x=100;e.y=100;const start=e.x;
+ e.x=400;e.y=384;const start=e.x;
  f.request(1,'move',{seq:1,dx:1,dy:0});f.advance(100);
  assert.ok(Math.abs(e.x-start-f.config.player.speed*.1)<.001);
  f.request(1,'move',{seq:2,dx:1,dy:0});
@@ -308,18 +308,40 @@ test('movement uses full configured speed through short packet gaps, newest inpu
 });
 test('normal Aetheria walk: 125 cardinal, 150 diagonal, same diagonal facing, server speed contract',()=>{
  const f=fixture(6);f.startMatch();const e=f.entry(1);
- e.x=100;e.y=100;f.request(1,'move',{seq:1,dx:1,dy:0});f.advance(100);
- assert.ok(Math.abs(e.x-112.5)<.001);
+ e.x=400;e.y=384;f.request(1,'move',{seq:1,dx:1,dy:0});f.advance(100);
+ assert.ok(Math.abs(e.x-412.5)<.001);
  const x=e.x,y=e.y;f.request(1,'move',{seq:2,dx:-1,dy:1});f.advance(100);
  assert.ok(Math.abs(Math.hypot(e.x-x,e.y-y)-15)<.001);
  assert.equal(e.face,2);
  const snap=f.latest();assert.equal(snap.movement.speed,125);assert.equal(snap.movement.diagonal,1.2);
  assert.equal(snap.players.find(p=>p.id===1).move_speed,125);
+ assert.equal(snap.movement.profile,'zelda');
+});
+test('Zelda joystick: full speed in every direction, native facing snap, validated inputs',()=>{
+ const f=fixture(6);f.startMatch();const e=f.entry(1);e.x=640;e.y=384;
+ f.request(1,'move',{seq:1,dx:-Math.SQRT1_2,dy:Math.SQRT1_2,analog:true});f.advance(100);
+ assert.ok(Math.abs(Math.hypot(e.x-640,e.y-384)-12.5)<1e-6);assert.equal(e.face,2);
+ f.request(1,'move',{seq:2,dx:0.1/Math.hypot(0.1,1),dy:-1/Math.hypot(0.1,1),analog:true});f.advance(50);
+ assert.equal(e.face,0);const before={x:e.x,y:e.y};
+ f.request(1,'move',{seq:3,dx:Infinity,dy:0,analog:true});f.advance(50);
+ assert.ok(Math.hypot(e.x-before.x,e.y-before.y)<=6.250001);
+});
+test('native forest uses the Zelda cell grid and keeps swimming tiles separate from solids',()=>{
+ const arena=CONFIG.arenas['floresta-perdida'];assert.equal(arena.layout,'forest_native_v1');
+ for(const rect of [...arena.obstacles,...arena.water]){
+  for(const key of ['x','y','w','h'])assert.equal(rect[key]%8,0,`${key} must use the native 8-unit grid`);
+  assert.ok(rect.w>0&&rect.h>0&&rect.x>=0&&rect.y>=0&&rect.x+rect.w<=arena.w&&rect.y+rect.h<=arena.h);
+ }
+ for(const wet of arena.water){
+  const point={x:wet.x+wet.w/2,y:wet.y+wet.h/2};
+  assert.equal(arena.obstacles.some(o=>point.x>=o.x&&point.x<o.x+o.w&&point.y>=o.y&&point.y<o.y+o.h),false);
+ }
 });
 test('forest grid: swim areas are not solid, trees/fences/shrubs/stumps are solid; water walk is slower',()=>{
- const a=CONFIG.arenas['floresta-perdida'];assert.equal(a.layout,'forest_grid_v3');assert.ok(a.water.length>0);
+ const a=CONFIG.arenas['floresta-perdida'];assert.equal(a.layout,'forest_native_v1');assert.ok(a.water.length>0);
+ assert.equal(create.isBlocked('floresta-perdida',{x:640,y:330}),false);
  const p={x:232,y:116};assert.ok(create.isWater('floresta-perdida',p));assert.equal(create.isBlocked('floresta-perdida',p),false);
- for(const pt of [{x:128,y:264},{x:353,y:255},{x:640,y:92},{x:640,y:330}])assert.ok(create.isBlocked('floresta-perdida',pt),JSON.stringify(pt));
+ for(const pt of [{x:128,y:264},{x:392,y:255},{x:640,y:92}])assert.ok(create.isBlocked('floresta-perdida',pt),JSON.stringify(pt));
  const f=fixture(6);f.startMatch();const e=f.entry(1);e.x=p.x;e.y=p.y;f.request(1,'move',{seq:1,dx:1,dy:0});f.advance(100);assert.ok(Math.abs(e.x-p.x-9)<.001);
  assert.equal(f.latest().players.find(p=>p.id===1).swimming,true);
 });
