@@ -64,7 +64,7 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
  function spawn(match,entry){
   const list=match.arena.spawns[entry.team],slot=[...match.entries.values()].filter(e=>e.team===entry.team).findIndex(e=>e.uid===entry.uid);
   const s=list[(slot<0?0:slot)%list.length];
-  Object.assign(entry,{x:s.x,y:s.y,hp:PL.hp,respawnAt:0,invUntil:now()+PL.spawn_invuln_ms,slowUntil:0,inputs:[],dir:{x:0,y:0},face:entry.team===0?3:1});
+  Object.assign(entry,{x:s.x,y:s.y,hp:PL.hp,respawnAt:0,invUntil:now()+PL.spawn_invuln_ms,slowUntil:0,inputs:[],moveAt:-Infinity,moveCommand:null,dir:{x:0,y:0},face:entry.team===0?3:1});
  }
  function state(match,forUid){
   const t=now(),goal=C.modes[match.mode].goal,counts=teamCrystals(match);
@@ -99,7 +99,7 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
   if(reason==='hold')match.winner=match.holdTeam;
   else if(reason==='forfeit'||reason==='objective'||reason==='admin_cancel')match.winner=forced??-1;
   else match.winner=counts[0]===counts[1]?-1:counts[0]>counts[1]?0:1;
-  for(const e of match.entries.values()){e.inputs=[];e.dir={x:0,y:0};}
+  for(const e of match.entries.values()){e.inputs=[];e.moveAt=-Infinity;e.moveCommand=null;e.dir={x:0,y:0};}
   const S=C.scoring,R=C.rewards;
   const rows=[...match.entries.values(),...match.departed].map(e=>({uid:e.uid,id:e.pid,team:e.team,rune:e.rune,kills:e.kills,deaths:e.deaths,assists:e.assists,
    damage:Math.round(e.damage),crystals_collected:e.picked,objective_points:Math.round(e.objectivePoints),abandoned:!!e.abandoned,
@@ -127,7 +127,7 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
   const src=match.entries.get(srcUid);if(src){src.damage+=dealt;src.energy=Math.min(E.max,src.energy+dealt*E.damage);}
   fx(match,{k:'hit',x:target.x,y:target.y,id:target.pid});
   if(target.hp>0)return;
-  target.deaths++;target.respawnAt=t+PL.respawn_ms;target.inputs=[];target.dir={x:0,y:0};
+  target.deaths++;target.respawnAt=t+PL.respawn_ms;target.inputs=[];target.moveAt=-Infinity;target.moveCommand=null;target.dir={x:0,y:0};
   if(target.crystals>0){match.crystals.push({id:match.nextEnt++,x:target.x,y:target.y,n:target.crystals});target.crystals=0;} // cristais caem no chao
   if(src&&src.team!==target.team)src.kills++;
   for(const [uid,at] of target.dmgBy){const a=match.entries.get(uid);if(a&&uid!==srcUid&&a.team!==target.team&&t-at<=C.scoring.assist_window_ms)a.assists++;}
@@ -219,7 +219,7 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
  function step(match){
   const t=now(),mode=C.modes[match.mode];
   for(const e of match.entries.values()){
-   const c=e.bot?botInput(match,e,t):e.inputs.shift();e.dir={x:0,y:0};
+   const c=e.bot?botInput(match,e,t):(e.inputs.length?e.inputs.pop():(t-(e.moveAt??-Infinity)<=150?e.moveCommand:null));e.inputs.length=0;e.dir={x:0,y:0};
    if(e.hp<=0){if(t>=e.respawnAt&&e.respawnAt)spawn(match,e);continue;}
    if(!c||e.offline)continue;
    e.ack=c.seq;e.dir={x:c.x,y:c.y};if(c.x||c.y)e.face=faceOf(c.x,c.y);
@@ -307,7 +307,7 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
  }
  function rebind(p,uid){
   const match=matches.get(members.get(uid)),entry=match?.entries.get(uid);if(!entry||!entry.offline||!live(p)||!p.ok)return false;
-  pidToUid.delete(entry.pid);entry.pid=p.id;entry.offline=false;entry.inputs=[];entry.ack=entry.seq;entry.lastInput=now();pidToUid.set(p.id,uid);
+  pidToUid.delete(entry.pid);entry.pid=p.id;entry.offline=false;entry.inputs=[];entry.moveAt=-Infinity;entry.moveCommand=null;entry.ack=entry.seq;entry.lastInput=now();pidToUid.set(p.id,uid);
   p.ctf=match.id;p.in=0;p.il=null;p.hm=PL.hp;p.hp=entry.hp;p.mt=0;p.cy=0;p.x=entry.x;p.y=entry.y;for(const e of match.entries.values()){if(e===entry||e.bot||e.offline)continue;const other=players.get(e.pid);if(other){sendLooks(p,other);sendLooks(other,p);}}return true;
  }
  function handle(p,m){
@@ -376,8 +376,8 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
   }
   if(match.phase!=='playing')return;
   if(m.op==='move'){
-   if(!Number.isSafeInteger(m.seq)||m.seq<=entry.seq||m.seq>2147483647||!Number.isFinite(m.dx)||!Number.isFinite(m.dy)||Math.abs(m.dx)>1||Math.abs(m.dy)>1||entry.inputs.length>=8)return;
-   const l=Math.max(1,Math.hypot(m.dx,m.dy));entry.seq=m.seq;if(l>1||Math.hypot(m.dx,m.dy)>.01)entry.lastInput=t;entry.inputs.push({seq:m.seq,x:m.dx/l,y:m.dy/l});
+   if(!Number.isSafeInteger(m.seq)||m.seq<=entry.seq||m.seq>2147483647||!Number.isFinite(m.dx)||!Number.isFinite(m.dy)||Math.abs(m.dx)>1||Math.abs(m.dy)>1||entry.hp<=0)return;
+   const l=Math.max(1,Math.hypot(m.dx,m.dy));entry.seq=m.seq;if(l>1||Math.hypot(m.dx,m.dy)>.01)entry.lastInput=t;entry.moveAt=t;entry.moveCommand={seq:m.seq,x:m.dx/l,y:m.dy/l};entry.inputs.length=0;entry.inputs.push(entry.moveCommand);
   }else if(m.op==='cast')cast(match,entry,m,t);
  }
  function tick(){
@@ -387,7 +387,7 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
   for(const match of [...matches.values()]){
    for(const [uid,e] of [...match.entries]){
     if(e.bot)continue;if(live(players.get(e.pid))){if(match.phase==='playing'&&e.hp>0&&t-e.lastInput>=Q.afk_ms)leave(uid,'afk');continue;}
-    if(!e.offline){e.offline=true;e.offlineUntil=t+Q.reconnect_ms;e.inputs=[];e.dir={x:0,y:0};}
+    if(!e.offline){e.offline=true;e.offlineUntil=t+Q.reconnect_ms;e.inputs=[];e.moveAt=-Infinity;e.moveCommand=null;e.dir={x:0,y:0};}
     else if(t>=e.offlineUntil){const off=match.entries.get(uid);if(off){if(match.phase==="playing"){off.abandoned=true;match.departed.push(off);}Objectives.drop(match,off,t);if(off.crystals>0&&off.hp>0)match.crystals.push({id:match.nextEnt++,x:off.x,y:off.y,n:off.crystals});match.entries.delete(uid);members.delete(uid);pidToUid.delete(e.pid);rates.delete(uid);if(![...match.entries.values()].some(x=>!x.bot)){matches.delete(match.id);break;}
      if(match.phase!=='finished'&&![0,1].every(team=>[...match.entries.values()].some(x=>x.team===team)))finish(match,'forfeit',[...match.entries.values()][0].team);}}
    }
@@ -411,7 +411,7 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
   if(queue.has(uid)){leave(uid,'disconnect');rates.delete(uid);return;}
   const match=matches.get(members.get(uid)),entry=match?.entries.get(uid);if(!entry)return;
   const p=players.get(pid);if(p)Object.assign(p,entry.back,{ctf:null,ctfQueued:false});
-  entry.offline=true;entry.offlineUntil=now()+Q.reconnect_ms;entry.inputs=[];entry.dir={x:0,y:0};
+  entry.offline=true;entry.offlineUntil=now()+Q.reconnect_ms;entry.inputs=[];entry.moveAt=-Infinity;entry.moveCommand=null;entry.dir={x:0,y:0};
  }
  const lobby=require('./match-room-lobby')({
   players,emit,now,eligible:p=>canJoin(p,true),legacyBusy:p=>queue.has(identity(p))||members.has(identity(p)),

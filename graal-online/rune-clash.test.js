@@ -293,3 +293,16 @@ test('bot duel disconnect and timeout do not leave orphan matches or persist res
  f.advance(f.config.queue.results_ms+100);assert.equal(f.match(),undefined);
  f.request(1,'bot_duel',{mode:'collector'});f.rc.disconnect(1);f.players.delete(1);f.advance(f.config.queue.reconnect_ms+100);assert.equal(f.match(),undefined);
 });
+test('movement uses full configured speed through short packet gaps, newest input wins and stale input expires',()=>{
+ const f=fixture(6);f.startMatch();const e=f.entry(1);
+ e.x=100;e.y=100;const start=e.x;
+ f.request(1,'move',{seq:1,dx:1,dy:0});f.advance(100);
+ assert.ok(Math.abs(e.x-start-f.config.player.speed*.1)<.001);
+ f.request(1,'move',{seq:2,dx:1,dy:0});
+ f.request(1,'move',{seq:3,dx:0,dy:0});
+ const stopped=e.x;f.advance(100);assert.equal(e.x,stopped);assert.equal(e.ack,3);
+ f.request(1,'move',{seq:4,dx:1,dy:0});f.advance(350);
+ assert.ok(Math.abs(e.x-stopped-f.config.player.speed*.15)<.001);
+ const expired=e.x;f.advance(300);assert.equal(e.x,expired);
+ f.request(1,'move',{seq:3,dx:1,dy:0});f.advance(100);assert.equal(e.x,expired);
+});
