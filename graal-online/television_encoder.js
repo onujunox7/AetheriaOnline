@@ -7,19 +7,20 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 
 // FFmpeg 8 exposes Theora speed_level for CPU-constrained video encoding.
-const RELEASE = 'autobuild-2026-11-18-12-39';
-const VERSION = 'n8.1.3-36-ge22a4510c9';
+const RELEASE = 'autobuild-2026-12-03-12-48';
+const VERSION = 'n8.1.4';
 const ASSETS = {
-  x64: { platform: 'linux64', sha256: 'ebb9f19f7242b788704f0bf23fe959c90f7a4e5e72a554b0bf029012372cf215' },
-  arm64: { platform: 'linuxarm64', sha256: 'b381f2a67cfb96ed7117566c851b7b1d80bf8d3ad1598301c86d6bf556b8d2a0' }
+  x64: { platform: 'linux64', sha256: '2dbce42648845a3c2f6907208a95b85e2e53eb1665ecd3fce2af1bcf8f7ca19f' },
+  arm64: { platform: 'linuxarm64', sha256: 'bc5fb8d961125fa7644125619a868c4c4462655c62b1f4387003c614692b69aa' }
 };
 const DIRECTORY = path.join(__dirname, 'node_modules', '.aetheria-tv');
 const BINARY = path.join(DIRECTORY, 'ffmpeg');
 
 function getEncoder() {
-  if (process.platform !== 'linux') return { file: require('ffmpeg-static'), fast: false };
-  if (!fs.existsSync(BINARY)) throw new Error('Instale as dependências de vídeo do servidor.');
-  return { file: BINARY, fast: true };
+  if (process.platform === 'linux' && fs.existsSync(BINARY)) return { file: BINARY, fast: true };
+  const file = require('ffmpeg-static');
+  if (!file || !fs.existsSync(file)) throw new Error('Instale as dependências de vídeo do servidor.');
+  return { file, fast: false };
 }
 
 async function checksum(filename) {
@@ -44,7 +45,7 @@ async function install() {
   let output;
   try {
     const response = await fetch(url, { signal: AbortSignal.timeout(180000) });
-    if (!response.ok || !response.body) throw new Error('Download do encoder de vídeo falhou.');
+    if (!response.ok || !response.body) throw new Error('Download do encoder de vídeo falhou (HTTP ' + response.status + ').');
     const archive = path.join(job, 'encoder.tar.xz');
     output = await fs.promises.open(archive, 'wx');
     const hash = crypto.createHash('sha256');
@@ -82,5 +83,15 @@ module.exports = { getEncoder, install };
 if (require.main === module) {
   install().then(changed => {
     if (changed) console.log('Encoder rápido de vídeo instalado.');
-  }).catch(error => { console.error('Instalação do vídeo: ' + error.message); process.exitCode = 1; });
+  }).catch(error => {
+    // The accelerated encoder is optional. A removed upstream release must
+    // not stop the multiplayer server from deploying.
+    console.warn('Encoder rápido indisponível: ' + error.message);
+    try {
+      const fallback = getEncoder();
+      console.warn('Televisão: usando encoder ' + (fallback.fast ? 'já instalado' : 'FFmpeg padrão') + '.');
+    } catch (fallbackError) {
+      console.warn('Televisão indisponível até instalar FFmpeg: ' + fallbackError.message);
+    }
+  });
 }
