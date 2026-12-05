@@ -30,6 +30,16 @@ const localSpawn=r=>center([r.min[0]+r.spawn[0],r.min[1]+r.spawn[1]]);
 const key=(x,y)=>x+','+y;
 const own=(obj,k)=>Object.hasOwn(obj,k);
 const record=v=>v&&typeof v==='object'&&!Array.isArray(v);
+// Stable cross-language encoding; the portal graph is deliberately excluded.
+function terrainEncode(v){
+ if(v===null||v===undefined)return 'null';
+ if(typeof v==='string')return 's'+Buffer.byteLength(v,'utf8')+':'+v;
+ if(typeof v==='number')return 'n'+v.toFixed(9);
+ if(typeof v==='boolean')return v?'true':'false';
+ if(Array.isArray(v))return '['+v.map(terrainEncode).join(',')+']';
+ return '{'+Object.keys(v).sort().map(k=>terrainEncode(k)+terrainEncode(v[k])).join(',')+'}';
+}
+function terrainVersion(doc){const {portals,revision,...terrain}=doc;return sha(terrainEncode(terrain));}
 function load(root){
  const bytes=fs.readFileSync(path.join(root,'catalog.json'));
  const version=sha(bytes);
@@ -171,7 +181,7 @@ function load(root){
   for(let i=1;i<=n;i++)if(!bodyClear(map,from[0]+(to[0]-from[0])*i/n,from[1]+(to[1]-from[1])*i/n))return false;
   return true;
  }
- return {doc,version,maps,raw,solid,water,bodyClear,clear,cacheBytes:()=>[...cache.values(),...blank.values()].reduce((n,b)=>n+b.length,0)};
+ return {doc,version,terrainVersion:terrainVersion(doc),maps,raw,solid,water,bodyClear,clear,cacheBytes:()=>[...cache.values(),...blank.values()].reduce((n,b)=>n+b.length,0)};
 }
 function create({root,sessionDir,players,send,authorized,groupFor=()=>null,matchFor=()=>null,matchContext=()=>null,matchCatalog=()=>[],canEnter=()=>true,nativeContext=()=>null,nativeLocation=()=>null,economy=null,now=Date.now,onEnter=()=>{},onLeave=()=>{},log=console.warn}){
  const db=load(root),spaces=new Map();
@@ -359,6 +369,30 @@ function create({root,sessionDir,players,send,authorized,groupFor=()=>null,match
   if(location)return nativeTransfer(p,c,xy,anchor,location);
   return attach(p,c,xy,anchor);
  }
+ // Client defines public links; the service only authorizes map membership
+ // and a safe arrival. No portal identifier or server link lookup is required.
+ const ordinaryMap=r=>!!r&&r.policy==='shared'&&!r.dungeonDefinition&&!['Dungeons','Arenas','Minigames'].includes(r.category);
+ function clientTravel(p,m){
+  if(!db.doc.canonical_maps||p.hp<=0||p.ecoBusy)return error(p,'entry_denied');
+  const s=p.wmState,current=s?null:nativeContext(p);
+  const source=db.maps.get(s?.map||current?.id);
+  if(!ordinaryMap(source)||(s&&(!membership(p,s)||s.template||s.deadUntil))||(!s&&(!p.ok||!current)))return error(p,'permission');
+  if(m.terrain_version!==db.terrainVersion)return error(p,'version');
+  const c=config(p,m.map_id,'');
+  if(!c||!ordinaryMap(c.map)||c.template||c.policy!=='shared')return error(p,'permission');
+  const xy=[m.x,m.y];
+  if(!xy.every(pixel)||!db.bodyClear(c.map,...xy)||db.water(c.map,...xy))return error(p,'blocked');
+  const stamp=now();
+  if(p.clientTravelAt!==undefined&&stamp-p.clientTravelAt<100)return error(p,'link_locked');
+  const anchor=s?.anchor||[p.x,p.y];
+  if(!anchor.every(pixel))return error(p,'blocked');
+  const location=nativeLocation(c.map.id,xy);
+  const previous=s?.back?.at(-1);
+  const back=s?(previous&&previous.map===c.map.id?s.back.slice(0,-1):[...s.back,{map:s.map,template:s.template,instance:s.instance,xy:s.xy}].slice(-128)):[];
+  const ok=location?nativeTransfer(p,c,xy,anchor,location):attach(p,c,xy,anchor,back);
+  if(ok===true)p.clientTravelAt=stamp;
+  return ok;
+ }
  function resume(p){
   if(!sessionDir||p.wmState||!canEnter(p,true))return error(p,'resume_denied');
   try{
@@ -373,7 +407,7 @@ function create({root,sessionDir,players,send,authorized,groupFor=()=>null,match
  }
  function handle(p,m){
   if(!authorized(p))return error(p,'auth');
-  if(m.op==='hello'){emit(p,'hello',{version:db.version});return true;}
+  if(m.op==='hello'){emit(p,'hello',{version:db.version,terrain_version:db.terrainVersion,client_links:1});return true;}
   if(m.op==='match_context'){emit(p,'match_context',{scope:matchContext(p)});return true;}
   if(m.op==='match_catalog'){
    const maps=matchCatalog().map(entry=>({...entry,terrain_map_ids:[...db.maps.values()].filter(r=>entry.terrain_source&&r.baked_source===entry.terrain_source).map(r=>r.id)}));
@@ -381,6 +415,7 @@ function create({root,sessionDir,players,send,authorized,groupFor=()=>null,match
   }
 
   if(m.version!==db.version)return error(p,'version');
+  if(m.op==='client_travel')return clientTravel(p,m);
   const s=p.wmState;
   if(m.op==='native_portal')return fromNative(p,m);
   if(m.op==='resume')return resume(p);
