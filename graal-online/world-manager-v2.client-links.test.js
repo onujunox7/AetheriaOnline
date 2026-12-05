@@ -33,6 +33,15 @@ test('public travel needs no server portal graph; protected maps and invalid lan
  send('client_travel',{map_id:dst.id,x:-100000,y:-100000});assert.equal(messages.at(-1).code,'blocked');
  assert.equal(send('client_travel',{map_id:dst.id,x:to[0],y:to[1]}),true);
  assert.equal(p.wmState.map,dst.id);
+ const far=[dst.min[0]*8+4,dst.min[1]*8+4];
+ const before=[...p.wmState.xy];
+ assert.equal(send('move',{x:far[0],y:far[1],admin_drag:true}),false,'nonadmin cannot drag');
+ assert.deepEqual(p.wmState.xy,before);
+ p.role=1;
+ assert.equal(send('move',{x:far[0],y:far[1],admin_drag:true}),true,'admin drag in cave');
+ assert.deepEqual(p.wmState.xy,far);
+ assert.equal(send('move',{x:-10000000,y:-10000000,admin_drag:true}),false,'admin cannot leave map bounds');
+ assert.equal(send('move',{x:to[0],y:to[1],admin_drag:true}),true,'admin returns to safe floor');
  stamp+=200;
  assert.equal(send('client_travel',{map_id:src.id,x:xy[0],y:xy[1]}),true);
  assert.equal(messages.at(-1).op,'native_enter');assert.equal(messages.at(-1).map_id,src.id);

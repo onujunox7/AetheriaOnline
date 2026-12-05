@@ -200,8 +200,8 @@ function create({root,sessionDir,players,send,authorized,groupFor=()=>null,match
  const houseOrigin=r=>[r.min[0]+r.spawn[0],r.min[1]+r.spawn[1]];
  const contact=(r,xy,origin,size)=>{
   if(inArea(xy,origin,size))return true;
-  const nearest=xy.map((v,i)=>Math.max(origin[i],Math.min(origin[i]+size[i]*8-.01,v)));
-  return near(xy,nearest,5)&&(db.solid(r,...nearest)||db.water(r,...nearest));
+  const foot=[xy[0],xy[1]+.5],reach=[6.5,5.5];
+  return foot.every((v,i)=>v+reach[i]>=origin[i]&&v-reach[i]<=origin[i]+size[i]*8);
  };
  const accessCache=new Map();
  function portalContact(r,xy,portal){
@@ -443,6 +443,12 @@ function create({root,sessionDir,players,send,authorized,groupFor=()=>null,match
    case 'move':{
     if(s.deadUntil||p.hp<=0)return false;
     const to=[m.x,m.y],t=now();
+    // Administrative drag is a server-verified privilege, not a client bypass.
+    if(m.admin_drag===true&&p.role>=1&&ordinaryMap(map)&&!s.template&&!p.ecoBusy&&to.every(pixel)&&inside(map,Math.floor(to[0]/8),Math.floor(to[1]/8))){
+     s.xy=to.map(Math.round);s.at=t;s.credit=48;s.an='Idle_Down';s.linkGuard='';
+     if(t-s.lastSave>=5000&&db.bodyClear(map,...s.xy)){s.lastSave=t;safeSave(p,s);}
+     return true;
+    }
     s.credit=Math.min(48,s.credit+Math.max(0,Math.min(250,t-s.at))*.36);s.at=t;
     const distance=to.every(pixel)?Math.hypot(to[0]-s.xy[0],to[1]-s.xy[1]):Infinity;
     const dungeon=spaces.get(s.instance)?.dungeon;
