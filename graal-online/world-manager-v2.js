@@ -40,6 +40,17 @@ function terrainEncode(v){
  return '{'+Object.keys(v).sort().map(k=>terrainEncode(k)+terrainEncode(v[k])).join(',')+'}';
 }
 function terrainVersion(doc){const {portals,revision,...terrain}=doc;return sha(terrainEncode(terrain));}
+function terrainLayoutVersion(doc){
+ const {portals,revision,...terrain}=doc;
+ const maps={...terrain.maps};
+ for(const [id,r] of Object.entries(maps)){
+  if(Array.isArray(r.map?.edits)&&r.map.edits.length===0){
+   const tilesets={...r.tilesets};delete tilesets.objs;
+   maps[id]={...r,tilesets};
+  }
+ }
+ return sha(terrainEncode({...terrain,maps}));
+}
 function load(root){
  const bytes=fs.readFileSync(path.join(root,'catalog.json'));
  const version=sha(bytes);
@@ -181,7 +192,7 @@ function load(root){
   for(let i=1;i<=n;i++)if(!bodyClear(map,from[0]+(to[0]-from[0])*i/n,from[1]+(to[1]-from[1])*i/n))return false;
   return true;
  }
- return {doc,version,terrainVersion:terrainVersion(doc),maps,raw,solid,water,bodyClear,clear,cacheBytes:()=>[...cache.values(),...blank.values()].reduce((n,b)=>n+b.length,0)};
+ return {doc,version,terrainVersion:terrainVersion(doc),terrainLayoutVersion:terrainLayoutVersion(doc),maps,raw,solid,water,bodyClear,clear,cacheBytes:()=>[...cache.values(),...blank.values()].reduce((n,b)=>n+b.length,0)};
 }
 function create({root,sessionDir,players,send,authorized,groupFor=()=>null,matchFor=()=>null,matchContext=()=>null,matchCatalog=()=>[],canEnter=()=>true,nativeContext=()=>null,nativeLocation=()=>null,economy=null,now=Date.now,onEnter=()=>{},onLeave=()=>{},log=console.warn}){
  const db=load(root),spaces=new Map();
@@ -377,7 +388,7 @@ function create({root,sessionDir,players,send,authorized,groupFor=()=>null,match
   const s=p.wmState,current=s?null:nativeContext(p);
   const source=db.maps.get(s?.map||current?.id);
   if(!ordinaryMap(source)||(s&&(!membership(p,s)||s.template||s.deadUntil))||(!s&&(!p.ok||!current)))return error(p,'permission');
-  if(m.terrain_version!==db.terrainVersion)return error(p,'version');
+  if(m.terrain_version!==db.terrainVersion&&m.terrain_version!==db.terrainLayoutVersion)return error(p,'version');
   const c=config(p,m.map_id,'');
   if(!c||!ordinaryMap(c.map)||c.template||c.policy!=='shared')return error(p,'permission');
   const xy=[m.x,m.y];
@@ -407,7 +418,7 @@ function create({root,sessionDir,players,send,authorized,groupFor=()=>null,match
  }
  function handle(p,m){
   if(!authorized(p))return error(p,'auth');
-  if(m.op==='hello'){emit(p,'hello',{version:db.version,terrain_version:db.terrainVersion,client_links:1});return true;}
+  if(m.op==='hello'){emit(p,'hello',{version:db.version,terrain_version:db.terrainVersion,terrain_layout_version:db.terrainLayoutVersion,client_links:1});return true;}
   if(m.op==='match_context'){emit(p,'match_context',{scope:matchContext(p)});return true;}
   if(m.op==='match_catalog'){
    const maps=matchCatalog().map(entry=>({...entry,terrain_map_ids:[...db.maps.values()].filter(r=>entry.terrain_source&&r.baked_source===entry.terrain_source).map(r=>r.id)}));

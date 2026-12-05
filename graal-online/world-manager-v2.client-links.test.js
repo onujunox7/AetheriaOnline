@@ -11,6 +11,10 @@ test('public travel needs no server portal graph; protected maps and invalid lan
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  fs.symlinkSync(path.join(sourceRoot,'chunks'),path.join(root,'chunks'),process.platform==='win32'?'junction':'dir');
  const doc={...base.doc,portals:{},revision:base.doc.revision+1};
+ const unusedMap=Object.values(doc.maps).find(r=>Array.isArray(r.map?.edits)&&r.map.edits.length===0);
+ assert.ok(unusedMap);
+ const originalObjects=unusedMap.tilesets.objs;
+ unusedMap.tilesets={...unusedMap.tilesets,objs:[...originalObjects,{name:'unused test object'}]};
  const bytes=JSON.stringify(doc);
  fs.writeFileSync(path.join(root,'catalog.json'),bytes);
  const rules=JSON.parse(fs.readFileSync(path.join(sourceRoot,'collision-rules.json'),'utf8'));
@@ -19,14 +23,15 @@ test('public travel needs no server portal graph; protected maps and invalid lan
  const players=new Map(),messages=[];let stamp=1000;
  const svc=create({root,players,now:()=>stamp,authorized:p=>players.get(p.id)===p,send:(_,m)=>messages.push(m),nativeContext:p=>({id:'zelda_online',xy:[p.ix,p.iy]}),nativeLocation:(id,xy)=>id==='zelda_online'?{inside:true,x:xy[0],y:xy[1]}:null});
  assert.notEqual(svc.version,base.version);
- assert.equal(svc.db.terrainVersion,base.terrainVersion);
+ assert.notEqual(svc.db.terrainVersion,base.terrainVersion);
+ assert.equal(svc.db.terrainLayoutVersion,base.terrainLayoutVersion);
  assert.deepEqual(svc.db.doc.portals,{});
  const src=svc.db.maps.get(portal.source),dst=svc.db.maps.get(portal.target);
  function contact(map,origin,size){for(let radius=0;radius<=8;radius++)for(let y=origin[1]-radius;y<origin[1]+size[1]+radius;y++)for(let x=origin[0]-radius;x<origin[0]+size[0]+radius;x++){const px=x*8+4,py=y*8+4;if(svc.db.bodyClear(map,px,py)&&!svc.db.water(map,px,py))return [px,py];}throw Error('no clear landing near portal');}
  const xy=contact(src,portal.from,portal.from_size),to=contact(dst,portal.to,portal.to_size);
  const p={id:1,acc:'isolated-check',ok:1,in:1,x:6704,y:17104,ix:xy[0],iy:xy[1],hp:100,hm:100,ws:{bufferedAmount:0}};
  players.set(p.id,p);
- const send=(op,fields={})=>svc.handle(p,{op,version:svc.version,instance_id:p.wmState?.instance,terrain_version:svc.db.terrainVersion,...fields});
+ const send=(op,fields={})=>svc.handle(p,{op,version:svc.version,instance_id:p.wmState?.instance,terrain_version:svc.db.terrainLayoutVersion,...fields});
  send('hello');assert.equal(messages.at(-1).client_links,1);
  send('client_travel',{map_id:dst.id,x:to[0],y:to[1],terrain_version:'bad'});assert.equal(messages.at(-1).code,'version');
  send('client_travel',{map_id:'dungeon_brasas',x:4,y:4});assert.equal(messages.at(-1).code,'permission');
