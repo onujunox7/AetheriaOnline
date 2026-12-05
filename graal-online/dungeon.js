@@ -12,20 +12,31 @@ const within = (p, r) => p.x >= r.x && p.y >= r.y && p.x < r.x + r.w && p.y < r.
 const inMap = (p, map = MAP) => !!p?.in && !p.football && !p.spar && Number.isFinite(p.ix) && Number.isFinite(p.iy) &&
   within({ x: p.ix - map.origin[0], y: p.iy - map.origin[1] }, { x: 0, y: 0, w: map.w * CELL, h: map.h * CELL });
 
-module.exports = function createDungeon({ players, send, authorized, getCombatState = () => ({}), blocksMove = () => false, now = Date.now, map = MAP }) {
-  const MAP = map, SOLID = Buffer.from(MAP.s, 'base64');
+module.exports = function createDungeon({ players, send, authorized, getCombatState = () => ({}), blocksMove = () => false, now = Date.now, map = MAP, context = null }) {
+  const MAP = map, SOLID = context ? null : Buffer.from(MAP.s, 'base64');
   const COLLISION = MAP.collision ? MAP.collision.map(c => ({x:c.rect[0],y:c.rect[1],w:c.rect[2],h:c.rect[3]})) :
     MAP.objects.filter(o => ['chest','relic','plaque','torch'].includes(o.kind)).map(o => ({x:center(o.cell).x-6,y:center(o.cell).y-4,w:12,h:6}));
   const positions = new Map(), rates = new Map(), attacks = new Map(), shots = new Map(), hurtUntil = new Map();
   let enemies, generation, key, gate, flames, solved, relic, completed, visited, emptyAt;
   let lastStep = now(), lastBroadcast = 0;
   const live = p => !!p && players.get(p.id) === p && p.ws.readyState === 1 && authorized(p);
-  const member = p => !!(live(p) && p.ok && inMap(p, MAP));
-  const point = p => ({ x: p.ix - MAP.origin[0], y: p.iy - MAP.origin[1] });
-  const emit = (p, data) => { if (live(p)) send(p.ws, { t: 'dungeon', map: MAP.id, generation, ...data }); };
+  const member = p => !!(live(p) && (context ? context.member(p) : p.ok && inMap(p, MAP)));
+  const point = p => context ? context.point(p) : ({ x: p.ix - MAP.origin[0], y: p.iy - MAP.origin[1] });
+  const scopedPlayers = () => context ? context.members() : players.values();
+  const emit = (p, data) => { if (live(p) && (!context || member(p))) { const packet={ t: 'dungeon', map: MAP.id, generation, ...data }; if(context)context.emit(p,packet);else send(p.ws,packet); } };
   const guardsCleared = () => enemies.filter(e => e.room === 'guards').every(e => e.hp <= 0);
   const bossCleared = () => enemies.find(e => e.id === 'warden').hp <= 0;
 
+  function persistentSnapshot(){
+    return {layout:MAP.layout,generation,key,gate,flames:[...flames],solved,relic,completed:[...completed],enemies:enemies.map(e=>({id:e.id,x:e.x,y:e.y,hp:e.hp}))};
+  }
+  function restoreSnapshot(d){
+    if(!d||d.layout!==MAP.layout||typeof d.generation!=='string'||!/^[a-f0-9]{16}$/.test(d.generation)||!['key','gate','solved','relic'].every(k=>typeof d[k]==='boolean')||!Array.isArray(d.flames)||d.flames.length>ORDER.length||!d.flames.every((x,i)=>x===ORDER[i])||d.solved!==(d.flames.length===ORDER.length)||!Array.isArray(d.completed)||!d.completed.every(x=>typeof x==='string'||Number.isSafeInteger(x))||!Array.isArray(d.enemies)||d.enemies.length!==enemies.length)return false;
+    if(!enemies.every(e=>{const row=d.enemies.find(r=>r.id===e.id);return row&&Number.isFinite(row.x)&&Number.isFinite(row.y)&&Number.isInteger(row.hp)&&row.hp>=0&&row.hp<=e.max&&within(row,rect(MAP.rooms.find(r=>r.id===e.room).rect));}))return false;
+    generation=d.generation;key=d.key;gate=d.gate;flames=[...d.flames];solved=d.solved;relic=d.relic;completed=new Set(d.completed);
+    for(const e of enemies){const row=d.enemies.find(r=>r.id===e.id);Object.assign(e,{x:row.x,y:row.y,hp:row.hp,phase:row.hp?'idle':'dead'});}
+    return true;
+  }
   function reset() {
     generation = crypto.randomBytes(8).toString('hex');
     enemies = MAP.enemies.map(e => ({ ...e, ...center(e.cell), max: e.hp, phase: 'idle', until: 0, next: 0, hitUntil: 0, recoilUntil: 0, face: 'Down', walking: false }));
@@ -43,7 +54,7 @@ module.exports = function createDungeon({ players, send, authorized, getCombatSt
     const body = { x: x - 4.5 * scale, y: y - 3 * scale, w: 9 * scale, h: 5 * scale };
     for (const px of [body.x, body.x + body.w - 0.01]) for (const py of [body.y, body.y + body.h - 0.01]) {
       const tx = Math.floor(px / CELL), ty = Math.floor(py / CELL);
-      if (tx < 0 || ty < 0 || tx >= MAP.w || ty >= MAP.h || SOLID[ty * MAP.w + tx]) return true;
+      if (context ? context.solid(px,py) : tx < 0 || ty < 0 || tx >= MAP.w || ty >= MAP.h || SOLID[ty * MAP.w + tx]) return true;
     }
     const open = openGates();
     if (MAP.gates.some(g => !open[g.id] && overlap(body, rect(g.rect)))) return true;
@@ -59,7 +70,7 @@ module.exports = function createDungeon({ players, send, authorized, getCombatSt
   }
 
   function broadcast() {
-    for (const p of players.values()) if (member(p)) emit(p, state(p));
+    for (const p of scopedPlayers()) if (member(p)) emit(p, state(p));
     lastBroadcast = now();
   }
 
@@ -72,6 +83,7 @@ module.exports = function createDungeon({ players, send, authorized, getCombatSt
   }
 
   function correct(p) {
+    if(context)return; // WM validates movement directly using clearPath.
     if (!member(p)) { positions.delete(p.id); return; }
     if (p.role >= 1) { positions.delete(p.id); return; }
     const target = point(p), spawn = center(MAP.spawn);
@@ -107,6 +119,7 @@ module.exports = function createDungeon({ players, send, authorized, getCombatSt
     const weapon = message.weapon || 'sword';
     let multiplier = 1, source = hero;
     if (weapon === 'a' || weapon === 'b') {
+      if(context)return; // Legacy projectile coordinates are not valid in WM.
       const shot = (stats.shots || []).find(s => s.kind === weapon && s.inside === true && s.until > now() &&
         within({ x: s.x - MAP.origin[0], y: s.y - MAP.origin[1] }, { x: 0, y: 0, w: MAP.w * CELL, h: MAP.h * CELL }) &&
         Math.hypot(s.x - MAP.origin[0] - enemy.x, s.y - MAP.origin[1] - enemy.y) < (weapon === 'a' ? 430 : 180));
@@ -119,7 +132,7 @@ module.exports = function createDungeon({ players, send, authorized, getCombatSt
       source = { x: shot.x - MAP.origin[0], y: shot.y - MAP.origin[1] };
       multiplier = weapon === 'b' ? 2.2 : 0.9;
     } else {
-      if (weapon !== 'sword' || Math.hypot(hero.x - enemy.x, hero.y - enemy.y) > 55 || (attacks.get(p.id) || 0) > now()) return;
+      if (weapon !== 'sword' || Math.hypot(hero.x - enemy.x, hero.y - enemy.y) > 55 || (attacks.get(p.id) || 0) > now() || context && !clearPath(hero,enemy,.2)) return;
       attacks.set(p.id, now() + 350);
     }
     const damage = Math.max(3, Math.round(((stats.lvl || 1) * 5 + 30 + (stats.up || 0) * 8 + crypto.randomInt(1, 20)) * multiplier) - enemy.def);
@@ -160,7 +173,7 @@ module.exports = function createDungeon({ players, send, authorized, getCombatSt
   }
 
   function handle(p, message) {
-    if (!live(p) || !message || typeof message.op !== 'string') return;
+    if (!live(p) || context && !member(p) || !message || typeof message.op !== 'string') return;
     const rate = rates.get(p.id) || { at: now(), count: 0 };
     if (now() - rate.at >= 1000) { rate.at = now(); rate.count = 0; }
     rates.set(p.id, rate);
@@ -216,19 +229,19 @@ module.exports = function createDungeon({ players, send, authorized, getCombatSt
   function stepEnemy(enemy, dx, dy) {
     const x = enemy.x + dx, y = enemy.y + dy;
     const room = rect(MAP.rooms.find(r => r.id === enemy.room).rect);
-    const context = { in: true, football: '', spar: '' };
+    const legacyContext = { in: true, football: '', spar: '' };
     const global = (px, py) => ({ x: MAP.origin[0] + px, y: MAP.origin[1] + py });
-    if (within({ x, y: enemy.y }, room) && !blocked(x, enemy.y, enemy.scale) && !blocksMove(context, global(enemy.x, enemy.y), global(x, enemy.y))) enemy.x = x;
-    if (within({ x: enemy.x, y }, room) && !blocked(enemy.x, y, enemy.scale) && !blocksMove(context, global(enemy.x, enemy.y), global(enemy.x, y))) enemy.y = y;
+    if (within({ x, y: enemy.y }, room) && !blocked(x, enemy.y, enemy.scale) && (context || !blocksMove(legacyContext, global(enemy.x, enemy.y), global(x, enemy.y)))) enemy.x = x;
+    if (within({ x: enemy.x, y }, room) && !blocked(enemy.x, y, enemy.scale) && (context || !blocksMove(legacyContext, global(enemy.x, enemy.y), global(enemy.x, y)))) enemy.y = y;
   }
 
   function tick() {
     const stamp = now(), delta = Math.min(0.2, Math.max(0, stamp - lastStep) / 1000);
     lastStep = stamp;
-    const members = [...players.values()].filter(member);
+    const members = [...scopedPlayers()].filter(member);
     if (!members.length) {
       if (visited && emptyAt === null) emptyAt = stamp;
-      if (visited && stamp - emptyAt >= 30000) reset();
+      if (!context?.persistent && visited && stamp - emptyAt >= 30000) reset();
     } else {
       visited = true; emptyAt = null;
       for (const enemy of enemies) {
@@ -243,7 +256,7 @@ module.exports = function createDungeon({ players, send, authorized, getCombatSt
             for (const hero of targets) if (Math.hypot(point(hero).x - enemy.x, point(hero).y - enemy.y) <= enemy.reach + 6 && (hurtUntil.get(hero.id) || 0) <= stamp && clearPath(enemy,point(hero),.2)) {
               hero.hp = Math.max(0, hero.hp - enemy.damage);
               hurtUntil.set(hero.id, stamp + PLAYER_HIT_INV_MS);
-              emit(hero, { op: 'hurt', damage: enemy.damage, x: enemy.x, y: enemy.y });
+              emit(hero, { op: 'hurt', damage: enemy.damage, x: enemy.x, y: enemy.y, ...(context?{hp:hero.hp}:{}) });
             }
             enemy.phase = 'idle'; enemy.next = stamp + enemy.cooldown;
           }
@@ -261,6 +274,6 @@ module.exports = function createDungeon({ players, send, authorized, getCombatSt
     for (const [id, shot] of shots) if (shot.until <= stamp) shots.delete(id);
   }
 
-  return { handle, tick, correct, state, blocked, contains: p => inMap(p, MAP) };
+  return { handle, tick, correct, state, blocked, clearPath,persistentSnapshot,restoreSnapshot, contains: p => context ? member(p) : inMap(p, MAP) };
 };
 Object.assign(module.exports, { MAP, center, inMap, TICK_MS });

@@ -1,4 +1,5 @@
 'use strict';
+const WMMatch=require('./world-match-scope');
 
 const FIELD=Object.freeze({x:512,y:2048,w:1280,h:768});
 function smooth(points){
@@ -54,8 +55,9 @@ function move(entry,dx,dy){
  }
 }
 
-module.exports=function createCaptureFlag({players,send,authorized,viewPlayer=p=>({id:p.id,nm:p.nm}),eligible=()=>true,now=Date.now}){
- const queue=new Map(),matches=new Map(),members=new Map(),rates=new Map();let nextId=1,queueUntil=0;
+module.exports=function createCaptureFlag({players,send,authorized,viewPlayer=p=>({id:p.id,nm:p.nm}),eligible=()=>true,now=Date.now,resumeGrace=0}){
+ const queue=new Map(),matches=new Map(),members=new Map(),rates=new Map();let queueUntil=0;
+ const reconnect=WMMatch.reconnectRegistry(now,resumeGrace);
  const live=p=>!!p&&players.get(p.id)===p&&p.ws.readyState===1&&authorized(p);
  const emit=(p,m)=>{if(p?.ws.readyState===1)send(p.ws,{t:'ctf',...m});};
  const error=(p,message)=>emit(p,{op:'error',message});
@@ -84,16 +86,16 @@ module.exports=function createCaptureFlag({players,send,authorized,viewPlayer=p=
   const time=now();return {op:'state',match:match.id,phase:match.phase,field:FIELD,outline:OUTLINE,obstacles:OBSTACLES,bases:BASES,
    flags:match.flags.map(f=>({team:f.team,x:f.x,y:f.y,carrier:f.carrier,returning:Math.max(0,f.returnAt-time)})),score:[...match.score],target:TARGET,
    remaining:Math.max(0,(match.ends||time+match.duration)-time),wait:Math.max(0,match.until-time),winner:match.winner??-1,notice:match.notice||'',
-   players:[...match.entries.values()].map(e=>({...viewPlayer(players.get(e.id)),id:e.id,team:e.team,x:e.x,y:e.y,hp:e.hp,hm:HP,ack:e.ack,
+   players:[...match.entries.values()].filter(e=>!e.offlineUntil&&players.has(e.id)).map(e=>({...viewPlayer(players.get(e.id)),id:e.id,team:e.team,x:e.x,y:e.y,hp:e.hp,hm:HP,ack:e.ack,
     face:e.face,an:(e.hp===0?'Hurt_':time<e.attackUntil?'Attack_':e.dir.x||e.dir.y?'Run_':'Idle_')+['Up','Left','Down','Right'][e.face],
     speed:flagFor(match,e.id)?SPEED*0.82:SPEED,inv:Math.max(0,e.hitUntil-time),wet:inWater(e)?1:0,sw:inWater(e)?1:0,respawn:Math.max(0,e.respawnAt-time)}))};
  }
  function snapshot(match){
-  for(const e of match.entries.values()){const p=players.get(e.id);if(p){p.x=e.x;p.y=e.y;p.hp=e.hp;p.hm=HP;}}
-  const packet=state(match);for(const id of match.entries.keys())emit(players.get(id),packet);match.sent=now();lobby.snapshot(match,packet);
+  for(const e of match.entries.values()){const p=players.get(e.id);if(p&&!e.offlineUntil){p.x=e.x;p.y=e.y;p.hp=e.hp;p.hm=HP;}}
+  const packet=WMMatch.packet('ctf',match,state(match));for(const e of match.entries.values())if(!e.offlineUntil)emit(players.get(e.id),packet);match.sent=now();lobby.snapshot(match,WMMatch.packet('ctf',match,packet,'spectator'));
  }
  function restore(p,entry,reason,winner=-1){
-  members.delete(entry.id);if(!p)return;Object.assign(p,entry.back,{ctf:null,ctfQueued:false});
+  reconnect.forget(entry);members.delete(entry.id);if(!p)return;Object.assign(p,entry.back,{ctf:null,ctfQueued:false});
   emit(p,{op:'end',reason,winner,team:entry.team,x:p.x,y:p.y});
  }
  function finish(match,reason){
@@ -103,18 +105,35 @@ module.exports=function createCaptureFlag({players,send,authorized,viewPlayer=p=
   for(const entry of match.entries.values()){entry.inputs=[];entry.dir={x:0,y:0};}snapshot(match);
  }
  function start(choices=queue,duration=DURATION){
-  const entries=new Map(),id='ctf-'+nextId++;
+  const entries=new Map(),id=WMMatch.newMatchId('ctf');
   for(const [pid,choice]of choices){const p=players.get(pid);if(canJoin(p)){
-   entries.set(pid,{id:pid,team:choice.team,back:{x:p.x,y:p.y,hp:p.hp,hm:p.hm,an:p.an,mt:p.mt,cy:p.cy},
+   entries.set(pid,{id:pid,account:reconnect.account(p),team:choice.team,back:{x:p.x,y:p.y,hp:p.hp,hm:p.hm,an:p.an,mt:p.mt,cy:p.cy},
     hp:HP,x:0,y:0,face:choice.team===0?3:1,seq:0,ack:0,inputs:[],dir:{x:0,y:0},lastInput:now(),attackAt:-1000,attackUntil:0});
   }else{if(p)p.ctfQueued=false;if(choices===queue)queue.delete(pid);}}
   if(![0,1].every(team=>[...entries.values()].some(e=>e.team===team))){if(choices===queue)queueState();return;}
-  const match={id,entries,score:[0,0],flags:BASES.map((base,team)=>({...base,team,carrier:0,returnAt:0})),phase:'countdown',until:now()+3000,ends:0,stepped:now(),sent:0,duration};
+  const match={id,wmGeometry:WMMatch.nativeMap('ctf',FIELD),entries,score:[0,0],flags:BASES.map((base,team)=>({...base,team,carrier:0,returnAt:0})),phase:'countdown',until:now()+3000,ends:0,stepped:now(),sent:0,duration};
   matches.set(id,match);
   for(const entry of entries.values()){
    const p=players.get(entry.id);queue.delete(entry.id);members.set(entry.id,id);p.ctf=id;p.ctfQueued=false;p.hm=HP;p.hp=HP;p.mt=0;p.cy=0;p.ac=0;
    spawn(match,entry);p.x=entry.x;p.y=entry.y;
   }if(choices===queue){queueUntil=0;queueState();}snapshot(match);return match;
+ }
+ function suspend(id){
+  const p=players.get(id),match=matches.get(members.get(id)),entry=match?.entries.get(id);
+  if(entry?.offlineUntil)return true;
+    if(!entry||!reconnect.reserve(p,match,entry))return false;
+  drop(match,id);entry.inputs=[];entry.dir={x:0,y:0};
+  Object.assign(p,entry.back,{ctf:null,ctfQueued:false});lobby.disconnect(id,true);snapshot(match);return true;
+ }
+ function resume(p,m){
+  if(!canJoin(p)||members.has(p.id))return;
+  const r=reconnect.pending(p);
+  if(!r||!matches.has(r.match.id)||m.instance_id!==WMMatch.scope('ctf',r.match).instance_id)return emit(p,{op:'error',code:'resume_missing'});
+  const {match,entry}=reconnect.claim(p,m.instance_id,'ctf'),old=entry.id;
+  match.entries.delete(old);members.delete(old);entry.id=p.id;
+  Object.assign(entry,{inputs:[],dir:{x:0,y:0},seq:0,ack:0,swing:0,swingHits:new Set(),lastInput:now()});
+  match.entries.set(p.id,entry);members.set(p.id,match.id);lobby.rebind(match,old,p.id);
+  Object.assign(p,{ctf:match.id,ctfQueued:false,hm:HP,hp:entry.hp,mt:0,cy:0,x:entry.x,y:entry.y,uT:now()});snapshot(match);
  }
  function leave(id,reason='left'){
   const p=players.get(id);if(queue.delete(id)){if(p)p.ctfQueued=false;queueState();emit(p,queuePacket(id));}
@@ -138,7 +157,7 @@ module.exports=function createCaptureFlag({players,send,authorized,viewPlayer=p=
   if(native)entry.face=entry.swingFace;
   const forward=[{x:0,y:-1},{x:-1,y:0},{x:0,y:1},{x:1,y:0}][entry.face];
   for(const target of match.entries.values()){
-   if(target.team===entry.team||target.hp<=0||time<target.hitUntil||inWater(target)||(native&&target.id!==message.to))continue;
+   if(target.offlineUntil||target.team===entry.team||target.hp<=0||time<target.hitUntil||inWater(target)||(native&&target.id!==message.to))continue;
    const dx=target.x-entry.x,dy=target.y-entry.y,front=dx*forward.x+dy*forward.y,side=Math.abs(dx*forward.y-dy*forward.x);
    const scale=Math.max(.3,Math.min(1,Number(players.get(entry.id)?.s)||.6));
    if(native?!swordContact(entry,target,entry.face,scale):(front<0||front>34||side>17||distance(entry,target)>36))continue;
@@ -153,7 +172,8 @@ module.exports=function createCaptureFlag({players,send,authorized,viewPlayer=p=
  function step(match){
   const time=now();
   for(const entry of match.entries.values()){
-   const command=entry.inputs.shift();entry.dir={x:0,y:0};
+   if(entry.offlineUntil)continue;
+    const command=entry.inputs.shift();entry.dir={x:0,y:0};
    if(!command)continue;entry.ack=command.seq;
    if(entry.hp===0){if(time>=entry.respawnAt&&(command.x||command.y))spawn(match,entry);continue;}
    if(time<entry.hurtUntil)continue;
@@ -163,32 +183,36 @@ module.exports=function createCaptureFlag({players,send,authorized,viewPlayer=p=
    const p=players.get(entry.id);if(p){p.x=entry.x;p.y=entry.y;p.hp=entry.hp;p.hm=HP;p.uT=time;}
   }
   for(const entry of match.entries.values()){
-   if(entry.hp<=0||!inWater(entry))continue;
+   if(entry.offlineUntil||entry.hp<=0||!inWater(entry))continue;
    const carried=flagFor(match,entry.id);if(carried){home(carried);match.notice='Bandeira voltou para a base!';}
   }
   for(const flag of match.flags){
    if(flag.returnAt&&time>=flag.returnAt)home(flag);
    if(flag.carrier){const entry=match.entries.get(flag.carrier);if(entry){flag.x=entry.x;flag.y=entry.y;}continue;}
    for(const entry of match.entries.values()){
-    if(entry.hp<=0||inWater(entry)||distance(entry,flag)>17||(flag.blockedId===entry.id&&time<flag.blockedUntil))continue;
+    if(entry.offlineUntil||entry.hp<=0||inWater(entry)||distance(entry,flag)>17||(flag.blockedId===entry.id&&time<flag.blockedUntil))continue;
     if(entry.team===flag.team){if(flag.returnAt){home(flag);match.notice='Bandeira recuperada!';}continue;}
     if(flagFor(match,entry.id))continue;flag.carrier=entry.id;flag.returnAt=0;match.notice='Bandeira roubada!';break;
    }
   }
   for(const entry of match.entries.values()){
    const flag=flagFor(match,entry.id),own=match.flags[entry.team];
-   if(flag&&entry.hp>0&&distance(entry,BASES[entry.team])<=CAPTURE_RADIUS&&!own.carrier&&!own.returnAt){
+   if(!entry.offlineUntil&&flag&&entry.hp>0&&distance(entry,BASES[entry.team])<=CAPTURE_RADIUS&&!own.carrier&&!own.returnAt){
     match.score[entry.team]++;home(flag);match.notice='Captura do time '+(entry.team===0?'Azul':'Vermelho')+'!';
     if(match.score[entry.team]>=TARGET){finish(match,'score');return;}
    }
   }
  }
  function handle(p,message){
-  if(!live(p))return;
+  if(!live(p)||p.wmState)return;
+  if(matches.get(members.get(p.id))?.entries.get(p.id)?.offlineUntil)return;
+  if(!WMMatch.accepts('ctf',matches.get(members.get(p.id))||lobby.watchedMatch(p),message))return;
+  if(reconnect.pending(p)&&!members.has(p.id)&&message.op!=='resume')return error(p,'Reconecte a partida anterior.');
   const time=now(),rate=rates.get(p.id)||{at:time,count:0};if(time-rate.at>=1000){rate.at=time;rate.count=0;}rates.set(p.id,rate);if(++rate.count>40)return;
+    if(message.op==='resume')return resume(p,message);
   if(lobby.handle(p,message))return;
   if(message.op==='join'&&lobby.has(p))return error(p,'Saia da sala antes de entrar na fila.');
-  if(message.op==='get'){emit(p,queuePacket(p.id));const match=matches.get(members.get(p.id));if(match)emit(p,state(match));return;}
+  if(message.op==='get'){emit(p,queuePacket(p.id));const match=matches.get(members.get(p.id));if(match)emit(p,WMMatch.packet('ctf',match,state(match)));return;}
   if(message.op==='leave'){leave(p.id);return;}
   if(message.op==='join'){
    if(members.has(p.id))return;if(!canJoin(p))return error(p,'Saia de outros modos, montarias e interiores antes de entrar.');
@@ -210,7 +234,7 @@ module.exports=function createCaptureFlag({players,send,authorized,viewPlayer=p=
   for(const id of [...queue.keys()])if(!canJoin(players.get(id)))leave(id,'unavailable');
   if(queueUntil&&time>=queueUntil)start();
   for(const match of matches.values()){
-   for(const id of [...match.entries.keys()])if(!live(players.get(id)))leave(id,'disconnect');
+   for(const [id,e] of [...match.entries]){const p=players.get(id);if(e.offlineUntil){if(time>=e.offlineUntil)leave(id,'disconnect');}else if(!live(p)){if(!p||p.ws.readyState===1||!suspend(id))leave(id,'disconnect');}}
    if(!matches.has(match.id))continue;
    if(match.phase==='countdown'&&time>=match.until){match.phase='playing';match.ends=time+match.duration;match.stepped=time;}
    if(match.phase==='playing'){
@@ -222,7 +246,7 @@ module.exports=function createCaptureFlag({players,send,authorized,viewPlayer=p=
    if(time-match.sent>=100)snapshot(match);
   }
  }
- return {handle,tick,has:p=>!!p&&(queue.has(p.id)||members.has(p.id)||lobby.has(p)),disconnect:id=>{lobby.disconnect(id);leave(id,'disconnect');rates.delete(id);}};
+ return {handle,tick,worldMaps:()=>[WMMatch.nativeMap('ctf',FIELD)],matchContext:p=>live(p)?(members.has(p.id)?WMMatch.scope('ctf',matches.get(members.get(p.id))):WMMatch.scope('ctf',lobby.watchedMatch(p),'spectator')):null,has:p=>!!p&&(queue.has(p.id)||members.has(p.id)||lobby.has(p)||!!reconnect.pending(p)),disconnect:id=>{if(!suspend(id)){lobby.disconnect(id);leave(id,'disconnect');}rates.delete(id);}};
 };
 module.exports.RULES={FIELD,OUTLINE,OBSTACLES,BASES,TEAM_SIZE,HP,DAMAGE,STEP,SPEED,DURATION,TARGET,CAPTURE_RADIUS,SWORD_FRAMES};
 module.exports.isBlocked=blocked;

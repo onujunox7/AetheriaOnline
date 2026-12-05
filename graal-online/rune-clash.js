@@ -1,4 +1,5 @@
 'use strict';
+const WMMatch=require('./world-match-scope');
 // Rune Clash: modo competitivo instanciado. O servidor e a autoridade sobre movimento, habilidades,
 // recargas, vida, pontuacao, objetivos, respawn e resultado. Padrao identico ao capture-flag.js.
 // Convencao de isolamento: enquanto o jogador esta na fila/partida, p.ctfQueued/p.ctf valem como a
@@ -34,7 +35,7 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
  identity=p=>p.acc||p.id,sendLooks=()=>{},canEnterInterior=()=>false,now=Date.now,rng=Math.random,onResult=null,progression=null,config=DEFAULT_CONFIG}){
  const C=config,Q=C.queue,PL=C.player,STEP=C.tick_ms,DT=STEP/1000,E=C.energy||{max:100,damage:1,crystal:8};
  const queue=new Map(),matches=new Map(),members=new Map(),rates=new Map(),pidToUid=new Map(),waits=[];
- let nextId=1,lastRateSweep=0,tickCount=0,lastTickMs=0,maxTickMs=0;
+ let lastRateSweep=0,tickCount=0,lastTickMs=0,maxTickMs=0;
 
  const live=p=>!!p&&players.get(p.id)===p&&p.ws.readyState===1&&authorized(p);
  const emit=(p,m)=>{if(p?.ws.readyState===1)send(p.ws,{t:'rc',...m});};
@@ -112,8 +113,8 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
  }
  function snapshot(match){
   for(const e of match.entries.values()){const p=players.get(e.pid);if(p&&!e.offline){p.x=e.x;p.y=e.y;p.hp=e.hp;p.hm=PL.hp;}}
-  for(const e of match.entries.values())if(!e.offline&&!e.bot)emit(players.get(e.pid),state(match,e.uid));
-  if(match.private&&!match.botDuel&&!match.practice)lobby.snapshot(match,{...state(match,null),field:{x:0,y:0,w:match.arena.w,h:match.arena.h}});match.events=[];match.sent=now();
+  for(const e of match.entries.values())if(!e.offline&&!e.bot)emit(players.get(e.pid),WMMatch.packet('rc',match,state(match,e.uid)));
+  if(match.private&&!match.botDuel&&!match.practice)lobby.snapshot(match,WMMatch.packet('rc',match,{...state(match,null),field:{x:0,y:0,w:match.arena.w,h:match.arena.h}},'spectator'));match.events=[];match.sent=now();
  }
  function restore(p,entry,reason,winner=-1){
   members.delete(entry.uid);pidToUid.delete(entry.pid);rates.delete(entry.uid);if(!p)return;
@@ -381,7 +382,7 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
   else if(match.phase!=='finished')snapshot(match);
  }
  function create(list,room=null){
-  const id='rc-'+nextId++,mode=list[0].mode,size=list[0].size,ranked=!!list[0].ranked,pool=room?.practice?['floresta-perdida']:C.modes[mode].arenas.filter(a=>C.arenas[a]);
+  const id=WMMatch.newMatchId('rc'),mode=list[0].mode,size=list[0].size,ranked=!!list[0].ranked,pool=room?.practice?['floresta-perdida']:C.modes[mode].arenas.filter(a=>C.arenas[a]);
   const arenaId=pool[Math.floor(rng()*pool.length)],arena={id:arenaId,...C.arenas[arenaId]},t=now(),entries=new Map(),def=enabledRunes()[0];
   if(ranked)list.sort((a,b)=>(b.rating||900)-(a.rating||900));list.forEach((q,i)=>{
    const p=q.bot?{nm:"Bot de treino"}:players.get(q.pid);if(!q.bot&&!room){waits.push(t-q.at);if(waits.length>10)waits.shift();}
@@ -389,7 +390,7 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
     lastInput:t,offline:false,offlineUntil:0,crystals:0,picked:0,kills:0,deaths:0,assists:0,damage:0,objectivePoints:0,energy:0,cd:{basic:0,special:0,ultimate:0},castUntil:0,invUntil:0,
     respawnAt:0,slowUntil:0,slowMul:1,dmgBy:new Map()});
   });
-  const match={id,result_id:randomUUID(),mode,size,ranked,private:!!room,practice:!!room?.practice,botDuel:!!room?.botDuel,duration:room?room.duration*1000:C.modes[mode].duration_ms,arena,entries,departed:[],phase:'pick',until:t+Q.pick_ms,ends:0,stepped:t,sent:0,startedAt:t,events:[],proj:[],zones:[],barriers:[],clones:[],crystals:[],nextEnt:1,
+  const match={id,wmGeometry:WMMatch.nativeMap('rc',{x:0,y:0,w:arena.w,h:arena.h},arena.id),result_id:randomUUID(),mode,size,ranked,private:!!room,practice:!!room?.practice,botDuel:!!room?.botDuel,duration:room?room.duration*1000:C.modes[mode].duration_ms,arena,entries,departed:[],phase:'pick',until:t+Q.pick_ms,ends:0,stepped:t,sent:0,startedAt:t,events:[],proj:[],zones:[],barriers:[],clones:[],crystals:[],nextEnt:1,
    nextCrystal:0,hold:null,holdTeam:-1,winner:-1,notice:''};
   Objectives.init(match,C.modes[mode],t);match.dummies=match.practice?[{id:1,x:560,y:384,hp:100},{id:2,x:640,y:300,hp:100},{id:3,x:720,y:384,hp:100}]:[];matches.set(id,match);
   for(const e of entries.values()){
@@ -407,12 +408,12 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
   }
  }
  function rebind(p,uid){
-  const match=matches.get(members.get(uid)),entry=match?.entries.get(uid);if(!entry||!entry.offline||!live(p)||!p.ok)return false;
-  pidToUid.delete(entry.pid);entry.pid=p.id;entry.offline=false;entry.inputs=[];entry.moveAt=-Infinity;entry.moveCommand=null;entry.ack=entry.seq;entry.lastInput=now();pidToUid.set(p.id,uid);
+  const match=matches.get(members.get(uid)),entry=match?.entries.get(uid);if(!entry||!entry.offline||entry.offlineUntil<=now()||match.phase==='finished'||!canJoin(p,true)||p.wmState)return false;
+  const oldId=entry.pid;pidToUid.delete(oldId);entry.pid=p.id;entry.offline=false;entry.offlineUntil=0;lobby.rebind(match,oldId,p.id);entry.inputs=[];entry.moveAt=-Infinity;entry.moveCommand=null;entry.ack=entry.seq;entry.lastInput=now();pidToUid.set(p.id,uid);
   p.ctf=match.id;p.in=0;p.il=null;p.hm=PL.hp;p.hp=entry.hp;p.mt=0;p.cy=0;p.x=entry.x;p.y=entry.y;for(const e of match.entries.values()){if(e===entry||e.bot||e.offline)continue;const other=players.get(e.pid);if(other){sendLooks(p,other);sendLooks(other,p);}}return true;
  }
  function handle(p,m){
-  if(!live(p))return;
+  if(!live(p)||p.wmState||(!['admin_cancel','admin_get','admin_start'].includes(m.op)&&!WMMatch.accepts('rc',matches.get(members.get(identity(p)))||lobby.watchedMatch(p),m)))return;
   const t=now(),uid=identity(p),rate=rates.get(uid)||{at:t,count:0};if(t-rate.at>=1000){rate.at=t;rate.count=0;}rates.set(uid,rate);if(++rate.count>40)return;
   if(['profile','history','ranking','statistics','buy','equip'].includes(m.op)){
    if(!progression?.ready)return error(p,'progression_unavailable','Progressão ainda não disponível.');
@@ -427,6 +428,11 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
     if(allowed())emit(p,{op:m.op==='buy'||m.op==='equip'?'profile':m.op,data});
    };
    action().catch(()=>{if(allowed())error(p,'progression_error','Não foi possível concluir a operação de progressão.');});return;
+  }
+  if(m.op==='resume'){
+   const match=matches.get(members.get(uid));
+   if(!match||m.instance_id!==WMMatch.scope('rc',match).instance_id||!rebind(p,uid))return error(p,'resume_missing','Reserva de partida indisponivel.');
+   emit(p,WMMatch.packet('rc',match,state(match,uid)));return;
   }
   if(m.version===2){
    if(m.op==='leave'&&members.has(uid)){lobby.handle(p,m);leave(uid);return;}
@@ -450,7 +456,7 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
     tick_ms:lastTickMs,max_tick_ms:maxTickMs,ticks:tickCount});return;
   }
   if(m.op==='get'){
-   rebind(p,uid);emit(p,queuePacket(uid));const match=matches.get(members.get(uid));const e=match?.entries.get(uid);if(e&&e.pid===p.id&&!e.offline)emit(p,state(match,uid));return;
+   rebind(p,uid);emit(p,queuePacket(uid));const match=matches.get(members.get(uid));const e=match?.entries.get(uid);if(e&&e.pid===p.id&&!e.offline)emit(p,WMMatch.packet('rc',match,state(match,uid)));return;
   }
   if(m.op==='leave'){const q=queue.get(uid),e=matches.get(members.get(uid))?.entries.get(uid);if(q?.pid===p.id||e?.pid===p.id)leave(uid);return;}
   if(m.op==='bot_duel'){
@@ -508,9 +514,12 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
  }
  // desconexao: jogador na fila sai; em partida a entidade fica "offline" ate reconnect_ms e o estado real do jogador volta ja.
  function disconnect(pid){
-  lobby.disconnect(pid);const uid=pidToUid.get(pid)??[...queue.values()].find(q=>q.pid===pid)?.uid;if(uid===undefined)return;
+  const uid=pidToUid.get(pid)??[...queue.values()].find(q=>q.pid===pid)?.uid;
+  const match=uid===undefined?null:matches.get(members.get(uid)),entry=match?.entries.get(uid);
+  lobby.disconnect(pid,!!entry&&entry.pid===pid&&match.phase!=='finished');
+  if(uid===undefined)return;
   if(queue.has(uid)){leave(uid,'disconnect');rates.delete(uid);return;}
-  const match=matches.get(members.get(uid)),entry=match?.entries.get(uid);if(!entry)return;
+  if(!entry||entry.pid!==pid||entry.offline)return;
   const p=players.get(pid);if(p)Object.assign(p,entry.back,{ctf:null,ctfQueued:false});
   entry.offline=true;entry.offlineUntil=now()+Q.reconnect_ms;entry.inputs=[];entry.moveAt=-Infinity;entry.moveCommand=null;entry.dir={x:0,y:0};
  }
@@ -527,7 +536,7 @@ module.exports = function createRuneClash({players,send,authorized,viewPlayer=p=
    summary:r=>({mode:r.mode,name:r.name+" · "+C.modes[r.mode].name}),canStart:(r,counts)=>counts.every(n=>n===r.size),
    memberInMatch:(m,pid)=>[...m.entries.values()].some(e=>e.pid===pid)}
  });
- return {handle,tick,disconnect,has:p=>!!p&&(queue.has(identity(p))||members.has(identity(p))||lobby.has(p)),inspect:()=>({matches,queue,members})};
+ return {handle,tick,disconnect,worldMaps:()=>Object.entries(C.arenas).map(([id,a])=>WMMatch.nativeMap('rc',{x:0,y:0,w:a.w,h:a.h},id)),matchContext:p=>{if(!live(p))return null;const match=matches.get(members.get(identity(p))),entry=match?.entries.get(identity(p));return entry?.pid===p.id&&!entry.offline?WMMatch.scope('rc',match):WMMatch.scope('rc',lobby.watchedMatch(p),'spectator');},has:p=>!!p&&(queue.has(identity(p))||members.has(identity(p))||lobby.has(p)),inspect:()=>({matches,queue,members})};
 };
 module.exports.CONFIG=DEFAULT_CONFIG;
 module.exports.isWater=(arenaId,p,config=DEFAULT_CONFIG)=>inWater(config.arenas[arenaId],p);

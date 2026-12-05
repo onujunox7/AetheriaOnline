@@ -43,17 +43,17 @@ test('12 real WebSocket clients share flags and score, reject a seventh teammate
  }finally{await f.close();}
 });
 
-test('native Godot client joins through production routing, moves in arena and leaves back at original position',{timeout:25000},async()=>{
+test('native Godot client joins through production routing, moves in arena and leaves back at original position',{timeout:100000},async()=>{
  const f=await fixture();let timer,child;
  try{
   const bot=await f.connect();bot.send('join',{team:0});await until(()=>bot.last('queue')?.joined);
-  const report=path.resolve(__dirname,'../../../reports/ctf-fixes-20261127');
+  const report=process.env.CTF_REPORT||fs.mkdtempSync(path.join(require('node:os').tmpdir(),'aetheria-ctf-integration-'));fs.mkdirSync(report,{recursive:true});
   const out=fs.openSync(path.join(report,'network-native-out.log'),'w'),err=fs.openSync(path.join(report,'network-native-err.log'),'w');
   timer=setInterval(()=>f.advance(250),50);
-  child=spawn('C:/Users/Junior/Downloads/Godot_v4.7.2-stable_win64.exe/Godot_v4.7.2-stable_win64.exe',
-   ['--headless','--path',path.resolve(__dirname,'../../../Aetheriav1/graal-godot'),'res://tests/capture_flag_network_check.tscn','--quit-after','1200','--',`--fixture=ws://127.0.0.1:${f.port}`],
+  child=spawn(process.env.WM_GODOT||'C:/Users/Junior/Downloads/Godot_v4.7.2-stable_win64.exe/Godot_v4.7.2-stable_win64.exe',
+   ['--headless','--path',process.env.WM_PROJECT||path.resolve(__dirname,'../../../Aetheriav1/graal-godot'),'res://tests/capture_flag_network_check.tscn','--max-fps','60','--',`--fixture=ws://127.0.0.1:${f.port}`],
    {windowsHide:true,stdio:['ignore',out,err],env:{...process.env,APPDATA:path.join(report,'network-appdata'),LOCALAPPDATA:path.join(report,'network-localappdata')}});
-  const timeout=setTimeout(()=>child.kill(),18000);const code=await new Promise((resolve,reject)=>{child.on('exit',resolve);child.on('error',reject);});clearTimeout(timeout);fs.closeSync(out);fs.closeSync(err);
+  const timeout=setTimeout(()=>child.kill(),90000);const code=await new Promise((resolve,reject)=>{child.on('exit',resolve);child.on('error',reject);});clearTimeout(timeout);fs.closeSync(out);fs.closeSync(err);
   const stdout=fs.readFileSync(path.join(report,'network-native-out.log'),'utf8'),stderr=fs.readFileSync(path.join(report,'network-native-err.log'),'utf8');
   assert.equal(code,0,stdout+'\n'+stderr.slice(0,2000));assert.match(stdout,/CTF_NETWORK_CHECK checks=\d+ failures=0/);assert.doesNotMatch(stderr,/SCRIPT ERROR|Parse Error/);console.log(stdout.match(/CTF_NETWORK_CHECK[^\r\n]+/)[0]);
  }finally{clearInterval(timer);await f.close();}

@@ -49,6 +49,7 @@ function groundPosition(p){
 }
 function expireDrops(state){
  if(Array.isArray(state.drops))state.drops=state.drops.filter(drop=>Number.isSafeInteger(drop.expires)&&drop.expires>Date.now());
+ if(Array.isArray(state.wm_drops))state.wm_drops=state.wm_drops.filter(drop=>Number.isSafeInteger(drop.expires)&&drop.expires>Date.now());
  return state;
 }
 function pendingDrop(state,x,y,value,rid,kind=''){
@@ -58,9 +59,10 @@ function pendingDrop(state,x,y,value,rid,kind=''){
  if(drops.length>=300)throw error('capacity');
  const drop={id:'r-'+digest([rid,kind]).slice(0,32),x,y,v:value,k:kind,pop:1,expires:Date.now()+DROP_LIFETIME_MS};drops.push(drop);return drop;
 }
-function ammunitionLoot(state,p,x,y,rid){
+function ammunitionLoot(state,p,x,y,rid,regionalAward=null){
  const roll=crypto.randomInt(100),kind=roll<16?'a':roll<26?'b':'';
  if(!kind)return null;
+ if(regionalAward&&p.itemDrops&&regionalAward(kind,1))return null;
  if(p.groundDrops&&p.itemDrops)return pendingDrop(state,Math.min(1664*8-1,x+12),y,1,rid,kind);
  const cap=kind==='a'?60:30;state[kind]=Math.max(state[kind],Math.min(cap,state[kind]+1));
  return null;

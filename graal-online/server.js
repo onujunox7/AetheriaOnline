@@ -990,8 +990,17 @@ const PNG = s => typeof s === 'string' && s.length < 290000 && s.startsWith('dat
 const HEXC = /^#[0-9a-f]{6}$/i;
 const COLS = c => Array.isArray(c) && c.length === 5 && c.some(x => typeof x === 'string' && HEXC.test(x)) ? c.map(x => typeof x === 'string' && HEXC.test(x) ? x.toLowerCase() : null) : null;
 const num = (v, lo, hi) => Math.max(lo, Math.min(hi, +v || 0));
-const sendTo = (ws, o) => { if (ws.readyState === 1) ws.send(typeof o === 'string' ? o : JSON.stringify(o)) };
-const parties = require('./party')({ players: P, send: sendTo,
+const WM_ALLOWED_OUT = new Set(['wm','id','acc','kick','dup','role','adm','cfgtk','lag','chh','c','pm','fr','party','guild','look_prices','eco','pfc','pfs']);
+const sendTo = (ws, o) => {
+  if (ws.readyState !== 1) return;
+  if (P.get(ws.pid)?.wmState) {
+    let packet=o; if(typeof o==='string'){try{packet=JSON.parse(o);}catch{return;}}
+    if(packet?.t==='dungeon'){const scope=P.get(ws.pid).wmState;if(packet.wm_instance_id!==scope.instance||packet.wm_map_id!==scope.map)return;}
+    else if(!WM_ALLOWED_OUT.has(packet?.t))return;
+  }
+  ws.send(typeof o === 'string' ? o : JSON.stringify(o));
+};
+const parties = require('./party')({ players: P, send: sendTo, persistentFile:(process.env.WORLD_MANAGER_V2_ROOT||fs.existsSync(path.join(__dirname,'world-v2','catalog.json')))?path.join(DATA_DIR,'world-v2-parties.json'):null,
   authorized: p => !!p.uh && p.economyClient && economicSession(p) && !banOf(p.uh) && !(KICKED.get(p.uh) > Date.now()) });
 const trades = require('./trade')({ players: P, send: sendTo, economy,
   authorized: p => !!p.uh && p.economyClient && economicSession(p) && !banOf(p.uh) && !(KICKED.get(p.uh) > Date.now()) });
@@ -1007,13 +1016,13 @@ const friends = require('./friends')({ players: P, send: sendTo, online: acc => 
   describe: (account, player, full) => friendProfile(ACC[account], economy.peek(account), player, full),
   authorized: p => !!p.uh && p.economyClient && economicSession(p) && !banOf(p.uh) && !(KICKED.get(p.uh) > Date.now()) });
 setInterval(() => friends.tick(), 5000).unref();
-const football = require('./football')({ players: P, send: sendTo, viewPlayer: p => pstate(p),
+const football = require('./football')({resumeGrace:30000, players: P, send: sendTo, viewPlayer: p => pstate(p),
   blocksMove: (p,from,to) => speakers.blocksMove(p,from,to) || televisions.blocksMove(p,from,to),
   authorized: p => !!p.uh && p.economyClient && economicSession(p) && !banOf(p.uh) && !(KICKED.get(p.uh) > Date.now()) });
 // Ginásio do basquete: lugar "quadra_basquete" (slot 138 do cliente). Origem em coordenadas de interior (sem o OFF_Y de 80000):
 // x = (4096 + (138 % 20) * 1024) * 8 e y = (4096 + floor(138 / 20) * 1024) * 8. O lugar mede 92 x 66 tiles de 8 px (quadra 640 x 384 em (48,96); as 10 primeiras linhas de tiles sao arquibancada).
 const GYM = { x: 180224, y: 81920, w: 736, h: 528 };
-const basketball = require('./basketball')({ players: P, send: sendTo, viewPlayer: p => pstate(p), interior: true,
+const basketball = require('./basketball')({resumeGrace:30000, players: P, send: sendTo, viewPlayer: p => pstate(p), interior: true,
   court: { x: GYM.x + 48, y: GYM.y + 96, w: 640, h: 384 },
   canEnter: p => !!p.in && p.ix >= GYM.x && p.ix < GYM.x + GYM.w && p.iy >= GYM.y && p.iy < GYM.y + GYM.h,
   blocksMove: (p,from,to) => speakers.blocksMove(p,from,to) || televisions.blocksMove(p,from,to),
@@ -1031,7 +1040,7 @@ const televisions = require('./televisions')({ players: P, send: sendTo, media: 
 setInterval(() => televisions.tick(), 500).unref();
 setInterval(() => football.tick(), 50).unref();
 setInterval(() => basketball.tick(), 50).unref();
-const ctf = require('./capture-flag')({players:P,send:sendTo,viewPlayer:p=>pstate(p),
+const ctf = require('./capture-flag')({resumeGrace:30000,players:P,send:sendTo,viewPlayer:p=>pstate(p),
   eligible:p=>!football.has(p)&&!basketball.has(p)&&!SPAR_QUEUE.includes(p.id),
   authorized:p=>!!p.uh&&p.economyClient&&economicSession(p)&&!banOf(p.uh)&&!(KICKED.get(p.uh)>Date.now())});
 setInterval(()=>ctf.tick(),50).unref();
@@ -1054,6 +1063,46 @@ setInterval(()=>fishing.tick(),50).unref();
 setInterval(() => { for (const c of wss.clients) { if (c.isAlive === false) { try { c.terminate() } catch (e) { } continue } c.isAlive = false; c.pingAt = Date.now(); try { c.ping() } catch (e) { } } }, 10000);
 /* anfitrião dos monstros: o jogador online mais antigo no mundo principal (menor id) que mandou posição nos últimos 4s. Só ele roda a IA dos monstros. */
 let HOST = 0;
+// Native matches are authoritative even when sparse-map hosting is disabled.
+const wmMatchScopes=require('./world-match-scope').createResolver({football,basketball,ctf,rc:runeClash});
+// Native world IDs are resolved from the server collision manifest, never
+// from a map ID or coordinates asserted by the client.
+const wmNativeIds=new Set(['main_world','native_interior','graal_world','zelda_online','vale_dos_rios','gruta_pedreira','caverna_boreal','gruta_dunas','quadra_basquete','rune_coliseum']);
+function wmNativeZone(id){
+ const d=mapCollision.data;
+ if(!d||!wmNativeIds.has(id))return null;
+ if(id==='main_world')return d.zones.find(z=>z.id==='world');
+ if(id==='native_interior')return d.zones.find(z=>z.id==='interior');
+ return d.travel.find(z=>z.id===id);
+}
+function wmNativeContext(p){
+ if(!p.ok||p.spar||p.sparPending||p.football||p.ctf||p.ctfQueued||p.tw||p.bl||wmMatchScopes.busy(p))return null;
+ const px=p.in?p.ix:p.x,py=p.in?p.iy:p.y;
+ if(![px,py].every(Number.isFinite))return null;
+ for(const id of wmNativeIds){
+  if((id==='main_world')===!!p.in)continue;
+  const z=wmNativeZone(id);
+  if(z&&px>=z.x&&py>=z.y&&px<z.x+z.w*8&&py<z.y+z.h*8)return {id,xy:[px-z.x,py-z.y]};
+ }
+ return null;
+}
+function wmNativeLocation(id,xy){
+ const z=wmNativeZone(id);
+ if(!z||xy.some((v,i)=>!Number.isFinite(v)||v<0||v>=(i?z.h:z.w)*8))return null;
+ return {inside:id!=='main_world',x:Math.round(z.x+xy[0]),y:Math.round(z.y+xy[1])};
+}
+// Deploy the bundled authoritative catalog by default; an explicit root overrides it.
+const wmRoot=process.env.WORLD_MANAGER_V2_ROOT || (fs.existsSync(path.join(__dirname,'world-v2','catalog.json')) ? path.join(__dirname,'world-v2') : '');
+const wmService = wmRoot ? require('./world-manager-v2').create({
+  root:wmRoot,sessionDir:path.join(DATA_DIR,'world-v2-sessions'),
+  players:P,send:sendTo,economy,authorized:p=>!!p.uh&&p.capabilitiesReady&&economicSession(p)&&!banOf(p.uh)&&!(KICKED.get(p.uh)>Date.now()),
+  groupFor:p=>parties.groupFor(p),matchFor:wmMatchScopes.matchFor,matchContext:wmMatchScopes.localContext,matchCatalog:wmMatchScopes.catalog,
+  canEnter:(p,resume)=>!p.in&&!p.spar&&!p.sparPending&&!p.football&&!p.ctf&&!p.ctfQueued&&!wmMatchScopes.busy(p)&&!p.bl&&(resume||p.ok),
+  nativeContext:wmNativeContext,nativeLocation:wmNativeLocation,
+  onEnter:p=>{others(p.id,{t:'l',id:p.id});electHost();},
+  onLeave:p=>{p.deltaEpoch=0;p.deltaIds=null;electHost();}
+}) : null;
+if(wmService)setInterval(()=>wmService.tick(),100).unref();
 function electHost() {
   const now = Date.now(); let h = 0, hh = 0; // hh: melhor candidato entre os ocultos (invisível/espectador) — só vale se não houver ninguém visível
   for (const q of P.values()) if (q.ok && !q.in && !q.football && !q.ctf && now - q.uT < 4000) { if (q.hid) { if (!hh || q.id < hh) hh = q.id } else if (!h || q.id < h) h = q.id }
@@ -1070,6 +1119,7 @@ const groundSnapshot=p=>sendTo(p.ws,{t:'dall',a:[...DROPS.values()].filter(d=>d.
 setInterval(()=>{const now=Date.now();for(const [id,drop]of DROPS)if(drop.expires<=now){DROPS.delete(id);groundBroadcast({t:'dp',id});}},250);
 const LOCAL_CHAT_RADIUS = 320;
 function canHearLocal(sender, receiver) {
+  if(sender?.wmState||receiver?.wmState)return false;
   if (String(sender.ctf || '') !== String(receiver?.ctf || '')) return false;
   if (String(sender.football || '') !== String(receiver?.football || '')) return false;
   if (!receiver || !receiver.ok || !!sender.in !== !!receiver.in) return false;
@@ -1084,7 +1134,7 @@ const others = (id, msg) => wss.clients.forEach(c => { if (c.pid !== id) sendTo(
 /* v16: igual a others(), mas só para quem está no mesmo espaço (mundo aberto ou dentro de casa): bombas/flechas/fogo de dentro de casa não aparecem no mundo e vice-versa */
 // World/interior spar shares the map; the legacy private arena remains isolated.
 const sparSpace = p => p.spar && !p.sparPublic ? String(p.spar) : '';
-const sameVisibleSpace = (p, q) => !!q && ((sparSpace(p) === sparSpace(q) && String(p.football || '') === String(q.football || '') && String(p.ctf || '') === String(q.ctf || '') && !!p.in === !!q.in) || basketball.sees(p, q)); // plateia do ginásio e jogadores da partida de basquete em destaque se enxergam (uma linha só: os testes de integração extraem esta linha do server.js)
+const sameVisibleSpace = (p, q) => !!q && !p.wmState && !q.wmState && ((typeof wmMatchScopes!=='undefined'&&wmMatchScopes.sees(p,q)!==null) ? wmMatchScopes.sees(p,q) : ((sparSpace(p) === sparSpace(q) && String(p.football || '') === String(q.football || '') && String(p.ctf || '') === String(q.ctf || '') && !!p.in === !!q.in) || basketball.sees(p, q))); // plateia do ginásio e jogadores da partida de basquete em destaque se enxergam (uma linha só: os testes de integração extraem esta linha do server.js)
 const othersSame = (p, msg) => wss.clients.forEach(c => { if (c.pid !== p.id && sameVisibleSpace(p, P.get(c.pid))) sendTo(c, msg) });
 // Only movement is distance-filtered; combat, chat, equipment and the complete roster remain intact.
 const pendingMovement=new Set();
@@ -1350,7 +1400,7 @@ wss.on('connection', (ws, req) => {
     role: 0, uh: null, muted: 0, authFails: 0, cmdT: 0, spT: 0 };
   P.set(id, p);
   if(typeof legacyMovementClients!=='undefined')legacyMovementClients.add(ws);
-  sendTo(ws, { t: 'id', id, v: 3, net_revision: 3, economy: 1, ground_drops: 1, item_drops: 1, zelda_harvest: 1, zelda_monsters: 1, fishing: 1, ctf:1, rune_clash:1, fishing_range:fishing.maxCastDistance });
+  sendTo(ws, { t: 'id', id, v: 3, net_revision: 3, economy: 1, ground_drops: 1, item_drops: 1, zelda_harvest: 1, zelda_monsters: 1, fishing: 1, ctf:1, rune_clash:1, fishing_range:fishing.maxCastDistance, world_v2:wmService?1:0 });
   if (HOST) sendTo(ws, { t: 'host', v: 0 }); // já existe anfitrião: este cliente só copia os monstros
   sendTo(ws, spAll()); // spawns de monstros (iguais para todos)
   sendTo(ws, npAll()); // NPCs vendedores (iguais para todos)
@@ -1408,6 +1458,15 @@ wss.on('connection', (ws, req) => {
     if (!m || typeof m !== 'object') return;
     if (typeof packetGuard !== 'undefined' && !packetGuard.valid(m)) return;
     if (typeof mapVersion !== 'undefined' && !mapVersion.acceptPacket(p,m)) return;
+    if(m.t==='wm'){if(typeof wmService!=='undefined'&&wmService)wmService.handle(p,m);return;}
+    if(typeof wmMatchScopes!=='undefined'&&!wmMatchScopes.admit(p,m)){if(['football','basketball','ctf','rc'].includes(m.t))sendTo(ws,{t:m.t,op:'error',code:'instance',message:'Saia da partida atual antes de trocar de instancia.'});return;}
+    // V2 clients use their own authoritative movement and transitions.
+    if(m.t==='eco'&&(p.wmState||m.wm_instance_id!==undefined)){
+      if(wmService&&p.wmState)wmService.economic(p,m).catch(()=>{});
+      else sendTo(ws,{t:'eco',account:p.acc,rid:m.rid,op:m.op,ok:false,code:'session_changed'});
+      return;
+    }
+    if(p.wmState&&!['hi','lag','ping','pm','fr','party','guild','c'].includes(m.t))return;
     if(m.t==='zm'){if(d.length<=128&&inZeldaHarvest(p)&&Date.now()-(p.zmSyncAt||0)>1000){p.zmSyncAt=Date.now();zeldaMonsters.updateSpawns(SP.add,SP.rem);sendTo(ws,{t:'zm',a:zeldaMonsters.snapshot()});}return;}
     if(m.t==='zh'){if(d.length<=128&&inZeldaHarvest(p)&&Date.now()-(p.zhSyncAt||0)>1000){p.zhSyncAt=Date.now();sendTo(ws,{t:'zh',snapshot:1,a:zeldaHarvest.snapshot()});}return;}
     if(typeof runeClash !== 'undefined' && String(p.ctf||'').startsWith('rc-') && !['rc','lag','chat','ch','pm','fr','hi','auth','sv','ping','eco'].includes(m.t))return;
@@ -1639,7 +1698,7 @@ wss.on('connection', (ws, req) => {
     if (m.t === 'mp') { // monstro bateu em jogador remoto: vai só para a vítima
       if (p.id !== HOST) return;
       const now = Date.now(); if (now - (p.mpW || 0) > 1000) { p.mpW = now; p.mpN = 0 } if (++p.mpN > 120) return;
-      const v = P.get(m.pid | 0); if (v && v !== p && !v.spar && !v.football && !balloonAloft(v)) sendTo(v.ws, { t: 'mp', dk: num(m.dk, 0, 20), mpd: m.mpd === 1 ? 1 : 0 }); return;
+      const v = P.get(m.pid | 0); if (v && v !== p && !v.wmState && !v.ctf && !v.spar && !v.football && (typeof wmMatchScopes==='undefined'||!wmMatchScopes.context(v)) && !balloonAloft(v)) sendTo(v.ws, { t: 'mp', dk: num(m.dk, 0, 20), mpd: m.mpd === 1 ? 1 : 0 }); return;
     }
     if (m.t === 'pi') { // perfil público: título, status, contadores, sparring, gênero, aniversário, idioma, país e sequências (muda de vez em quando)
       if (d.length > 1200) return;
@@ -1658,7 +1717,7 @@ wss.on('connection', (ws, req) => {
     if (m.t === 'ph') { // golpe de sparring: só vale se os dois aceitaram e estão perto; o servidor repassa só à vítima
       if (p.football || p.ctf) return;
       const now = Date.now(); if (now - (p.phW || 0) > 1000) { p.phW = now; p.phN = 0 } if (++p.phN > 8) return;
-      const q = P.get(m.to | 0); if (!q || q === p || p.hid || q.hid || q.football || balloonAloft(q)) return;
+      const q = P.get(m.to | 0); if (!q || q === p || q.wmState || p.hid || q.hid || q.football || balloonAloft(q)) return;
       if (p.sparPending || q.sparPending) return; if (p.spar || q.spar) { const match = SPAR_MATCHES.get(String(p.spar || '')); if (!p.spar || p.spar !== q.spar || !match || !match.players.includes(q.id)) return }
       else if (!p.pi || !p.pi.spo || !q.pi || !q.pi.spo) return;
       if (!!p.in !== !!q.in) return; // um dentro de casa e o outro fora: não se alcançam
@@ -1748,6 +1807,7 @@ wss.on('connection', (ws, req) => {
       }
       if (m.lv != null) { p.lv = num(m.lv, 1, 999) | 0; if (!p.spar) { p.hp = num(m.hp, 0, 99999) | 0; p.hm = num(m.hm, 0, 99999) | 0; } p.kl = num(m.kl, 0, 1e9) | 0; const canonical=economy.peek(p.acc); if(canonical){p.lv=canonical.lvl;p.kl=canonical.kills;} }
       p.b = num(m.b, 0, 999) | 0; p.h = num(m.h, 0, 999) | 0; p.s = p.role > 0 ? Math.round(num(m.s, 0.3, 1) * 100) / 100 : 0.6; /* tamanho do personagem (30%-100%): só admin/dono pode mudar; os outros ficam no padrão 60% */ p.sw = m.sw ? 1 : 0; p.mt = num(m.mt, 0, 9) | 0; p.bl = balloonMode(p, m); p.bp = p.bl === 2 ? (m.bp | 0) : -1; p.ba = p.bl === 1 && m.ba ? 1 : 0; p.bw = p.bl === 1 && m.bw ? 1 : 0; p.bx = p.bw ? num(m.bx, -1e6, 1e6) : 0; p.by = p.bw ? num(m.by, -1e6, 1e6) : 0; /* dono andando pelo cesto: o balao fica em bx,by */ /* ba: piloto em voo alto (1) ou com o balão no chão (0) */ /* balão: 1 piloto (precisa ter comprado) · 2 passageiro de um piloto válido */ /* 0 a pé · skin da montaria + 1 */ p.ct = typeof m.ct === 'number' && isFinite(m.ct) ? m.ct : undefined; p.cy = m.cy === 1 || m.cy === 2 ? m.cy : num(m.cy, 0, 99999) >= 10 ? num(m.cy, 0, 99999) | 0 : 0; p.ac = m.ac ? 1 : 0; p.hb = m.hb ? 1 : 0; /* espada especial: 1 = nas costas, 0 = na mão */ p.heavySword = typeof m.hs === 'string' && /^[A-Za-z0-9_]{1,24}$/.test(m.hs) ? m.hs : ''; /* espada especial equipada (id) */ p.hw = m.hw ? 1 : 0; /* golpe de espada especial em andamento */ p.fl = m.fl ? 1 : 0; p.ak = num(m.ak, 0, 1e9) | 0; p.ad = num(m.ad, 50, 1000) | 0; p.uT = Date.now(); if (!p.ok) { p.ok = 1; electHost() } else p.ok = 1; dungeon.correct(p); if (!p.hid) (typeof movementBroadcast==='function'?movementBroadcast(p):othersSame(p, JSON.stringify({ t: 'pu', p: pstate(p) })));
+      if(typeof wmService!=='undefined'&&wmService)wmService.observeNative(p);
     } else if (m.t === 'k') {
       // Only the transactional account inventory authorizes uploaded PNGs.
       applyLooks(p,economy.peek(p.acc));
@@ -1768,7 +1828,7 @@ wss.on('connection', (ws, req) => {
       wss.clients.forEach(c => { if (!local || c.pid === id || canHearLocal(p, P.get(c.pid))) sendTo(c, out) });
     }
   });
-  ws.on('close', () => { if(typeof legacyMovementClients!=='undefined')legacyMovementClients.delete(ws); fishing.disconnect(id); football.disconnect(id); basketball.disconnect(id); ctf.disconnect(id); runeClash.disconnect(id); parties.disconnect(id); trades.disconnect(id); friends.disconnect(p); removeSparQueue(id); if (p.sparPending) cancelSparCountdown(p.sparPending); if (p.spar) finishSpar(p.spar, 0, 'disconnect'); if (p.svTm) clearTimeout(p.svTm); if (p.svD) { applySv(p, p.svD); p.svD = null } savePosOnLeave(p); if (p.acc && ACC[p.acc] && accDirty.has(String(p.acc))) saveACC(p.acc); /* saiu: grava a posição final no banco já, sem esperar o ciclo lento */ if (p.acc && ACTIVE_ACC.get(p.acc) === p) ACTIVE_ACC.delete(p.acc); { const g = p.gid, a = g && ACC[g]; if (a && !ACTIVE_ACC.has(g) && !accDirty.has(g) && !Object.keys(a.data || {}).length) delete ACC[g] } P.delete(id); others(id, { t: 'l', id }); if (id === HOST) electHost(); /* drops públicos persistem até coleta/expiração */ });
+  ws.on('close', () => { if(wmService)wmService.disconnect(p); if(typeof legacyMovementClients!=='undefined')legacyMovementClients.delete(ws); fishing.disconnect(id); football.disconnect(id); basketball.disconnect(id); ctf.disconnect(id); runeClash.disconnect(id); parties.disconnect(id); trades.disconnect(id); friends.disconnect(p); removeSparQueue(id); if (p.sparPending) cancelSparCountdown(p.sparPending); if (p.spar) finishSpar(p.spar, 0, 'disconnect'); if (p.svTm) clearTimeout(p.svTm); if (p.svD) { applySv(p, p.svD); p.svD = null } savePosOnLeave(p); if (p.acc && ACC[p.acc] && accDirty.has(String(p.acc))) saveACC(p.acc); /* saiu: grava a posição final no banco já, sem esperar o ciclo lento */ if (p.acc && ACTIVE_ACC.get(p.acc) === p) ACTIVE_ACC.delete(p.acc); { const g = p.gid, a = g && ACC[g]; if (a && !ACTIVE_ACC.has(g) && !accDirty.has(g) && !Object.keys(a.data || {}).length) delete ACC[g] } P.delete(id); others(id, { t: 'l', id }); if (id === HOST) electHost(); /* drops públicos persistem até coleta/expiração */ });
   ws.on('error', () => { });
 });
 

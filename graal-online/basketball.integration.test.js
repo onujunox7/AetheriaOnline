@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
 // WebSockets reais e o tratador de mensagens de producao do server.js, com sessoes
 // autenticadas isoladas no lugar de conta/banco. Nenhum servico de producao e contatado.

@@ -1,9 +1,11 @@
 'use strict';
 const { randomBytes, createHmac, timingSafeEqual } = require('node:crypto');
-const SIZES = [1,2,3,4,5], DURATIONS = [120,180,240,300,420,600], LIMIT = 12;
+const {pageRequest,roomPage}=require('./world-match-scope');
+const SIZES = [1,2,3,4,5], DURATIONS = [120,180,240,300,420,600];
 module.exports = function makeRoomLobby({players,emit,eligible,now,launch,isRunning,legacyBusy,onQueue=()=>{},positions=null,allowBots=false,rules={}}) {
   const allowedSizes=rules.sizes||SIZES,allowedDurations=rules.durations||DURATIONS;const rooms = new Map(), membership = new Map(), watching = new Map(), subscribers = new Map(), attempts = new Map();
   let nextId = 1, lastPublish = -Infinity;
+  const pages=new Map();
   const err=(p,message)=>{emit(p,{op:'error',message});return true;};
   const counts=r=>[0,1].map(team=>[...r.members.values()].filter(v=>v.team===team).length);
   const name=id=>String(players.get(id)?.nm||'Jogador').slice(0,32);
@@ -36,7 +38,7 @@ module.exports = function makeRoomLobby({players,emit,eligible,now,launch,isRunn
   function sendLobby(p){
     if(!p)return;
     const r=rooms.get(membership.get(p.id));
-    emit(p,{op:'lobby',rooms:[...rooms.values()].map(summary),room:r?detail(r,p.id):null,watching:watching.get(p.id)||0,sizes:allowedSizes,durations:allowedDurations,limit:LIMIT});
+    emit(p,{op:'lobby',...roomPage(rooms,pages,p.id,summary),room:r?detail(r,p.id):null,watching:watching.get(p.id)||0,sizes:allowedSizes,durations:allowedDurations});
   }
   function publish(){for(const id of new Set([...subscribers.keys(),...membership.keys(),...watching.keys()]))sendLobby(players.get(id));}
   function unwatch(id){const r=rooms.get(watching.get(id));r?.watchers.delete(id);watching.delete(id);}
@@ -56,7 +58,7 @@ module.exports = function makeRoomLobby({players,emit,eligible,now,launch,isRunn
     const op=m.op,id=p.id,r=rooms.get(membership.get(id));
     if(op==='invite'&&m.version===2){invites.send(p,m);return true;}
     if(op==='invite_reply'&&m.version===2){const accepted=invites.reply(p,m);if(accepted){const {room,team}=accepted;const choice=pick(room,team,id);if(choice){room.members.set(id,choice);membership.set(id,room.id);onQueue(p,true);publish();emit(p,{op:'invite_joined'});}}return true;}
-    if(op==='get'&&m.version===2){subscribers.set(id,now());sendLobby(p);return true;}
+    if(op==='get'&&m.version===2){pageRequest(pages,id,m);subscribers.set(id,now());sendLobby(p);return true;}
     if(op==='leave'&&r){subscribers.set(id,now());remove(id);publish();return !r.match;}
     if(op==='unwatch'||(op==='leave'&&watching.has(id))){subscribers.set(id,now());unwatch(id);publish();return true;}
     if(op==='room_position'&&!positions)return false;
@@ -74,7 +76,7 @@ module.exports = function makeRoomLobby({players,emit,eligible,now,launch,isRunn
       if(![0,1].includes(m.team))return err(p,'Escolha um time.');
       let room=target;
       if(op==='create'){
-        if(rooms.size>=LIMIT||!allowedSizes.includes(m.size)||!allowedDurations.includes(m.duration)||!validPassword(m.password??'')||typeof m.name!=='string')return err(p,'Configuração de sala inválida ou limite atingido.');
+        if(!allowedSizes.includes(m.size)||!allowedDurations.includes(m.duration)||!validPassword(m.password??'')||typeof m.name!=='string')return err(p,'Configuração de sala inválida ou limite atingido.');
         const salt=randomBytes(16),password=m.password||'';
         room={id:nextId++,name:m.name.replace(/[\x00-\x1f\x7f]/g,'').trim().slice(0,24)||'Sala de '+name(id),host:id,size:m.size,duration:m.duration,bots:allowBots&&m.bots===true,salt,hash:password?digest(password,salt):null,members:new Map(),watchers:new Set(),match:null};
         if(rules.create&&!rules.create(room,m,p))return err(p,"Modo indisponível.");rooms.set(room.id,room);
@@ -117,18 +119,24 @@ module.exports = function makeRoomLobby({players,emit,eligible,now,launch,isRunn
       if(!r.match)for(const id of [...r.members.keys()])if(!eligible(players.get(id))){subscribers.set(id,t);remove(id);changed=true;}
       for(const id of [...r.watchers])if(!eligible(players.get(id))){subscribers.set(id,t);unwatch(id);changed=true;}
     }
-    for(const [id,t0] of subscribers)if(t-t0>10000||!players.has(id))subscribers.delete(id);
+    for(const [id,t0] of subscribers)if(t-t0>10000||!players.has(id)){subscribers.delete(id);if(!membership.has(id)&&!watching.has(id))pages.delete(id);}
     for(const [id,a] of attempts)if(t-a.at>60000&&!membership.has(id))attempts.delete(id);
     if(changed||t-lastPublish>=1000){lastPublish=t;publish();}
   }
   function snapshot(match,data){
     for(const r of rooms.values())if(r.match===match&&now()-(r.watchSent??-Infinity)>=200){
       r.watchSent=now();
-      const packet={op:'watch',room:r.id,score:data.score,remaining:data.remaining,phase:data.phase,field:data.field,
+      const packet={op:'watch',wm_scope:data.wm_scope,match:match.id,room:r.id,score:data.score,remaining:data.remaining,phase:data.phase,field:data.field,
         players:data.players.map(({id,x,y,team})=>({id,x,y,team})),ball:data.ball,flags:data.flags?.map(({x,y,team,carrier})=>({x,y,team,carrier}))};
       for(const id of r.watchers)emit(players.get(id),packet);
     }
   }
-  function disconnect(id){invites.disconnect(id);remove(id);unwatch(id);subscribers.delete(id);attempts.delete(id);publish();}
-  return {handle,tick,snapshot,disconnect,has:p=>!!p&&(membership.has(p.id)||watching.has(p.id))};
+  function disconnect(id,retain=false){invites.disconnect(id);if(!retain)remove(id);unwatch(id);subscribers.delete(id);attempts.delete(id);pages.delete(id);publish();}
+  function rebind(match,oldId,newId){
+    const r=rooms.get(membership.get(oldId));
+    if(!r||r.match!==match||!r.members.has(oldId))return;
+    const choice=r.members.get(oldId);r.members.delete(oldId);r.members.set(newId,choice);membership.delete(oldId);membership.set(newId,r.id);
+    if(r.host===oldId)r.host=newId;publish();
+  }
+  return {handle,tick,snapshot,disconnect,rebind,watchedMatch:p=>p&&eligible(p)?rooms.get(watching.get(p.id))?.match:null,has:p=>!!p&&(membership.has(p.id)||watching.has(p.id))};
 };

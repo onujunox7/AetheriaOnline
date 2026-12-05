@@ -1,16 +1,17 @@
 'use strict';
 
 const crypto = require('crypto');
+const WMMatch=require('./world-match-scope');
 
-// Basquete online por salas (1v1 a 5v5). Cada sala tem a sua partida; o servidor simula jogadores, bola, cestas e cronômetro.
-// As coordenadas da quadra ficam no espaço do interior onde a partida acontece (court).
+// Basquete online por salas (1v1 a 5v5). Cada sala tem a sua partida; o servidor simula jogadores, bola, cestas e cronÃ´metro.
+// As coordenadas da quadra ficam no espaÃ§o do interior onde a partida acontece (court).
 // As partidas marcam p.football com o id da partida: os guardas de movimento, visibilidade e Spar
-// que já tratam o futebol também isolam o jogador no basquete.
+// que jÃ¡ tratam o futebol tambÃ©m isolam o jogador no basquete.
 
 const COURT = Object.freeze({ x: 0, y: 0, w: 480, h: 288 });
 const SIZES = [1, 2, 3, 4, 5];                       // modos: 1v1 ... 5v5
-const DURATIONS = [120, 180, 240, 300, 420, 600];    // durações permitidas (s)
-const MAX_ROOMS = 12;                                // salas simultâneas
+const DURATIONS = [120, 180, 240, 300, 420, 600];    // duraÃ§Ãµes permitidas (s)
+const MAX_ROOMS = null;                                // salas simultÃ¢neas
 const STEP = 50;
 const DURATION = 240000;
 const TARGET = 21;            // vence quem chegar primeiro a este placar
@@ -18,74 +19,75 @@ const RADIUS = 4;             // raio da bola
 const BODY = 6;               // raio do corpo do jogador
 const SPEED = 110;
 const DRIBBLE_SPEED = SPEED * 0.85;
-const HOOP_INSET = 28;        // distância da cesta até a linha de fundo
-const ARC = 150;              // a partir desta distância da cesta, o arremesso vale 3
-const SHOT_RANGE = 280;       // alcance máximo do arremesso
+const HOOP_INSET = 28;        // distÃ¢ncia da cesta atÃ© a linha de fundo
+const ARC = 150;              // a partir desta distÃ¢ncia da cesta, o arremesso vale 3
+const SHOT_RANGE = 280;       // alcance mÃ¡ximo do arremesso
 const SHOT_SPEED = 260;       // px/s de deslocamento horizontal do arremesso
-const SHOT_PEAK = 30;         // altura visual máxima do arremesso
+const SHOT_PEAK = 30;         // altura visual mÃ¡xima do arremesso
 const PASS_SPEED = 300;
-const PASS_LOCK = 350;        // quem passa ou arremessa não recupera a bola imediatamente
-const PASS_ASSIST = 0.82;     // cosseno do cone de ajuste automático para um companheiro (~35°)
-const PICKUP_SPEED = 340;     // bola mais rápida que isso passa direto
+const PASS_LOCK = 350;        // quem passa ou arremessa nÃ£o recupera a bola imediatamente
+const PASS_ASSIST = 0.82;     // cosseno do cone de ajuste automÃ¡tico para um companheiro (~35Â°)
+const PICKUP_SPEED = 340;     // bola mais rÃ¡pida que isso passa direto
 const PICKUP_REACH = BODY + RADIUS + 1;
-const HOLD_OFFSET = 9;        // a bola fica à frente do corpo de quem a segura
-const STEAL_COOLDOWN = 600;   // proteção depois de pegar a bola
+const HOLD_OFFSET = 9;        // a bola fica Ã  frente do corpo de quem a segura
+const STEAL_COOLDOWN = 600;   // proteÃ§Ã£o depois de pegar a bola
 const BOUNCE = 0.5;
-const DAMP = 0.9;             // amortecimento proporcional à velocidade (1/s)
-const DRAG = 30;              // atrito constante (px/s²)
+const DAMP = 0.9;             // amortecimento proporcional Ã  velocidade (1/s)
+const DRAG = 30;              // atrito constante (px/sÂ²)
 const SUBSTEPS = 4;
 const SPAWN = [0, -64, 64, -112, 112];
 const BOT_SPEED = 0.8;        // os bots do treino correm a 80% da velocidade de um jogador
-const BOT_HOLD = 650;         // tempo mínimo com a bola antes de o bot passar ou arremessar
-const BOT_SHOT = 160;         // distância até a cesta em que o bot arremessa quando está livre
+const BOT_HOLD = 650;         // tempo mÃ­nimo com a bola antes de o bot passar ou arremessar
+const BOT_SHOT = 160;         // distÃ¢ncia atÃ© a cesta em que o bot arremessa quando estÃ¡ livre
 const COUNTDOWN = 10000;      // contagem regressiva (ms) antes de cada partida e intervalo entre partidas
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
 module.exports = function createBasketball({ players, send, authorized, viewPlayer, blocksMove = () => false, now = Date.now,
-  random = Math.random, court = COURT, interior = false, canEnter = interior ? (p => !!p.in) : (p => !p.in), conflict = () => false }) {
+  resumeGrace=0, random = Math.random, court = COURT, interior = false, canEnter = interior ? (p => !!p.in) : (p => !p.in), conflict = () => false }) {
   const rooms = new Map();    // id da sala -> sala
-  const roomOf = new Map();   // id do jogador -> sala em que ele está (aguardando ou jogando)
+  const roomOf = new Map();   // id do jogador -> sala em que ele estÃ¡ (aguardando ou jogando)
   const watchOf = new Map();  // id do jogador -> id da sala que ele assiste
   const members = new Map();  // id do jogador -> partida em andamento
   const rates = new Map();
+  const reconnect=WMMatch.reconnectRegistry(now,resumeGrace);
   const guesses = new Map();  // id do jogador -> { n, until } (tentativas de senha)
-  let nextId = 1;
   let nextBot = 0;
   let nextRoom = 1;
+  const pages=new Map();
   let orderSeq = 0;
   let dirty = true;
   let lobbySent = 0;
 
   const centerX = court.x + court.w / 2;
   const centerY = court.y + court.h / 2;
-  // hoops[team] é a cesta que o time ataca: o time 0 ataca a direita e o time 1 a esquerda.
+  // hoops[team] Ã© a cesta que o time ataca: o time 0 ataca a direita e o time 1 a esquerda.
   const hoops = [{ x: court.x + court.w - HOOP_INSET, y: centerY }, { x: court.x + HOOP_INSET, y: centerY }];
 
-  // Com interior = true a partida acontece dentro de um lugar: a posição real fica em ix/iy/ia (y sem o OFF_Y do cliente)
-  // e x/y continuam sendo a porta de entrada. Fora de interior, a posição é x/y/an no mundo aberto.
+  // Com interior = true a partida acontece dentro de um lugar: a posiÃ§Ã£o real fica em ix/iy/ia (y sem o OFF_Y do cliente)
+  // e x/y continuam sendo a porta de entrada. Fora de interior, a posiÃ§Ã£o Ã© x/y/an no mundo aberto.
   const at = p => (interior ? { x: p.ix, y: p.iy } : { x: p.x, y: p.y });
   const anim = (p, an) => { if (interior) p.ia = an; else p.an = an; };
   const put = (p, x, y) => {
     if (interior) { p.ix = x; p.iy = y; if (p.il) { p.il.x = x; p.il.y = y; } } else { p.x = x; p.y = y; }
   };
-  const capture = p => (interior ? { ix: p.ix, iy: p.iy, ia: p.ia, il: p.il ? { ...p.il } : null } : { x: p.x, y: p.y, an: p.an });
+  const capture = p => (interior ? { x:p.x,y:p.y, ix: p.ix, iy: p.iy, ia: p.ia, il: p.il ? { ...p.il } : null } : { x: p.x, y: p.y, an: p.an });
 
   const live = p => !!p && players.get(p.id) === p && p.ws.readyState === 1 && authorized(p);
   const eligible = p => live(p) && p.ok && !p.hid && canEnter(p) && !p.football && !p.spar && !p.sparPending && !p.ctf && !p.ctfQueued &&
     !conflict(p) && !p.mt && !p.cy && p.hp > 0 && Number.isFinite(at(p).x) && Number.isFinite(at(p).y);
-  // Diz exatamente qual condição de eligible() falhou, em vez de uma mensagem genérica.
+  // Diz exatamente qual condiÃ§Ã£o de eligible() falhou, em vez de uma mensagem genÃ©rica.
   const whyNot = p => {
-    if (!live(p)) return 'Sua sessão não está autorizada. Reconecte e entre na quadra de novo.';
-    if (!p.ok) return 'Seu personagem ainda não terminou de entrar no mundo.';
+    if (!live(p)) return 'Sua sessÃ£o nÃ£o estÃ¡ autorizada. Reconecte e entre na quadra de novo.';
+    if (!p.ok) return 'Seu personagem ainda nÃ£o terminou de entrar no mundo.';
     if (p.hid) return 'Saia do modo oculto/espectador para jogar basquete.';
-    if (!canEnter(p)) return 'O servidor não vê você dentro da quadra. Saia e entre de novo pelo menu Mundos.';
+    if (!canEnter(p)) return 'O servidor nÃ£o vÃª vocÃª dentro da quadra. Saia e entre de novo pelo menu Mundos.';
     if (p.football || p.ctf || p.ctfQueued || conflict(p)) return 'Saia do outro minigame antes de jogar basquete.';
     if (p.spar || p.sparPending) return 'Saia do Spar antes de jogar basquete.';
     if (p.mt) return 'Desmonte antes de jogar basquete.';
-    if (p.cy) return 'Solte o que está carregando antes de jogar basquete.';
-    if (!(p.hp > 0)) return 'Você precisa estar vivo para jogar basquete.';
-    return 'Posição inválida na quadra. Saia e entre de novo.';
+    if (p.cy) return 'Solte o que estÃ¡ carregando antes de jogar basquete.';
+    if (!(p.hp > 0)) return 'VocÃª precisa estar vivo para jogar basquete.';
+    return 'PosiÃ§Ã£o invÃ¡lida na quadra. Saia e entre de novo.';
   };
   const emit = (p, data) => { if (p && p.ws.readyState === 1) send(p.ws, { t: 'basketball', ...data }); };
   const error = (p, message) => emit(p, { op: 'error', message });
@@ -94,7 +96,7 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
   const sha = (salt, text) => crypto.createHash('sha256').update(salt + '\u0000' + text).digest();
   const passwordOk = (room, text) => !room.salt || crypto.timingSafeEqual(sha(room.salt, String(text ?? '').slice(0, 32)), room.hash);
   // Limita chutes de senha: 5 erros seguidos bloqueiam novas tentativas por 30 s.
-  // O bloqueio vem antes da conferência: durante os 30 s nem a senha certa passa, senão dá para adivinhar sem limite.
+  // O bloqueio vem antes da conferÃªncia: durante os 30 s nem a senha certa passa, senÃ£o dÃ¡ para adivinhar sem limite.
   function passwordError(p, room, text) {
     if (!room.salt) return '';
     const time = now();
@@ -116,7 +118,7 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
     return -1;
   }
 
-  // Espectadores da sala: quem está no ginásio e escolheu assisti-la. Admins ocultos não contam.
+  // Espectadores da sala: quem estÃ¡ no ginÃ¡sio e escolheu assisti-la. Admins ocultos nÃ£o contam.
   function spectatorsOf(room) {
     let n = 0;
     for (const [id, roomId] of watchOf) if (roomId === room.id) { const p = players.get(id); if (p && !p.hid && watching(p)) n++; }
@@ -124,8 +126,8 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
   }
 
   function startError(room) {
-    if (room.match) return 'A partida já começou.';
-    if (!room.members.size) return 'A sala está vazia.';
+    if (room.match) return 'A partida jÃ¡ comeÃ§ou.';
+    if (!room.members.size) return 'A sala estÃ¡ vazia.';
     const teams = [0, 0];
     for (const entry of room.members.values()) teams[entry.team]++;
     if (!room.bots && (!teams[0] || !teams[1])) return 'Precisa de ao menos um jogador em cada time (ou ative os bots).';
@@ -149,11 +151,11 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
 
   function lobbyPacket(p) {
     const room = roomOf.get(p.id);
-    return { op: 'lobby', rooms: [...rooms.values()].sort((a, b) => a.id - b.id).map(summary), room: room ? detail(room, p.id) : null,
-      watching: watchOf.get(p.id) || 0, sizes: SIZES, durations: DURATIONS, limit: MAX_ROOMS };
+    return { op: 'lobby', ...WMMatch.roomPage(rooms,pages,p.id,summary), room: room ? detail(room, p.id) : null,
+      watching: watchOf.get(p.id) || 0, sizes: SIZES, durations: DURATIONS };
   }
 
-  // Lista de salas para quem está no ginásio e não está em partida (quem joga recebe 'state').
+  // Lista de salas para quem estÃ¡ no ginÃ¡sio e nÃ£o estÃ¡ em partida (quem joga recebe 'state').
   function lobbyState() {
     dirty = false;
     lobbySent = now();
@@ -171,7 +173,7 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
     dirty = true;
   }
 
-  // Os bots usam a aparência de algum jogador real da partida.
+  // Os bots usam a aparÃªncia de algum jogador real da partida.
   const ownerOf = match => {
     for (const entry of match.entries.values()) if (!entry.bot && players.get(entry.id)) return players.get(entry.id);
     return null;
@@ -182,14 +184,14 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
     const list = [];
     for (const entry of match.entries.values()) {
       if (entry.bot) {
-        // Bot: aparece como um jogador comum, com a aparência de quem está na partida e o nome "Bot N".
+        // Bot: aparece como um jogador comum, com a aparÃªncia de quem estÃ¡ na partida e o nome "Bot N".
         if (owner) list.push({ b:19,h:36,s:0.6,al:1,fl:0,hp:100,hm:100,bot:1,id: entry.id, nm: entry.nm, an: entry.an, ia: entry.an, mt: 0, bl: 0, bp: undefined,
           ba: undefined, bw: undefined, bx: undefined, by: undefined, r: undefined, ctf: undefined, cy: 0, x: entry.x, y: entry.y,
           team: entry.team, slot: entry.slot, ack: 0 });
         continue;
       }
       const p = players.get(entry.id);
-      if (p) list.push({ ...viewPlayer(p), x: entry.x, y: entry.y, team: entry.team, slot: entry.slot, ack: entry.ack });
+      if (p&&!entry.offlineUntil) list.push({ ...viewPlayer(p), x: entry.x, y: entry.y, team: entry.team, slot: entry.slot, ack: entry.ack });
     }
     return list;
   }
@@ -216,16 +218,16 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
     };
   }
 
-  // Plateia: quem está no ginásio, fora de qualquer sala, e escolheu assistir a uma sala. Cada partida é uma instância
-  // separada (p.football = id da partida): os jogadores de uma sala só enxergam a plateia dessa mesma sala.
+  // Plateia: quem estÃ¡ no ginÃ¡sio, fora de qualquer sala, e escolheu assistir a uma sala. Cada partida Ã© uma instÃ¢ncia
+  // separada (p.football = id da partida): os jogadores de uma sala sÃ³ enxergam a plateia dessa mesma sala.
   const watching = p => !!p && watchOf.has(p.id) && inGym(p) && !roomOf.has(p.id) && !members.has(p.id) && !p.football && !p.ctf;
 
-  // Os remotos esperam in/ix/iy; as posições do servidor já são as do interior (sem o OFF_Y).
+  // Os remotos esperam in/ix/iy; as posiÃ§Ãµes do servidor jÃ¡ sÃ£o as do interior (sem o OFF_Y).
   const remoteView = list => list.map(entry => (interior ? { ...entry, in: 1, ix: entry.x, iy: entry.y } : entry));
 
   function spectate(match, data) {
-    // Mesma cadência de quem joga (20/s): a plateia vê o jogo sem atraso.
-    const packet = { ...data, op: 'watch', players: remoteView(data.players) };
+    // Mesma cadÃªncia de quem joga (20/s): a plateia vÃª o jogo sem atraso.
+    const packet = WMMatch.packet('basketball',match,{ ...data, op: 'watch', players: remoteView(data.players) },'spectator');
     for (const [id, roomId] of watchOf) {
       if (roomId !== match.room.id) continue;
       const p = players.get(id);
@@ -234,7 +236,7 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
   }
 
   // Jogadores de uma partida e a plateia dessa mesma sala se enxergam (o isolamento por p.football continua valendo
-  // para o resto do mundo): a plateia vê o jogo e quem joga vê a plateia, em tempo real pelos 'pu'/'st' normais.
+  // para o resto do mundo): a plateia vÃª o jogo e quem joga vÃª a plateia, em tempo real pelos 'pu'/'st' normais.
   function sees(a, b) {
     if (!a || !b) return false;
     const ma = members.get(a.id);
@@ -247,9 +249,10 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
   function snapshot(match) {
     const data = state(match);
     for (const entry of match.entries.values()) {
+      if(entry.offlineUntil)continue;
       const p = players.get(entry.id);
       const rtt = p && p.ws && Number.isFinite(p.ws.pingMs) ? Math.min(600, Math.max(0, Math.round(p.ws.pingMs))) : 0;
-      emit(p, { ...data, rtt });
+      emit(p, WMMatch.packet('basketball',match,{ ...data, rtt }));
     }
     match.sent = now();
     spectate(match, data);
@@ -300,22 +303,22 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
       const p = players.get(entry.id);
       entry.an = entry.team === 0 ? 'Idle_Right' : 'Idle_Left';
       entry.actAt = 0;
-      if (p) { put(p, entry.x, entry.y); anim(p, entry.an); }
+      if (p&&!entry.offlineUntil) { put(p, entry.x, entry.y); anim(p, entry.an); }
     }
     match.ball = { x: centerX, y: centerY, vx: 0, vy: 0 };
-    const starter = [...match.entries.values()].filter(entry => entry.team === possession).sort((a, b) => a.slot - b.slot)[0];
+    const starter = [...match.entries.values()].filter(entry => !entry.offlineUntil&&entry.team === possession).sort((a, b) => a.slot - b.slot)[0];
     if (starter) give(match, starter);
   }
 
-  // Inicia a partida da sala: todos os jogadores da sala entram; com bots ativados, as vagas vazias dos dois times são preenchidas.
+  // Inicia a partida da sala: todos os jogadores da sala entram; com bots ativados, as vagas vazias dos dois times sÃ£o preenchidas.
   function start(room) {
     if (room.match) return;
-    const match = { id: 'basketball-' + nextId++, room, entries: new Map(), score: [0, 0], phase: 'tipoff', until: now() + 3000,
+    const match = { id: WMMatch.newMatchId('basketball'), wmGeometry:WMMatch.nativeMap('basketball',court), room, entries: new Map(), score: [0, 0], phase: 'tipoff', until: now() + 3000,
       ends: 0, duration: room.duration * 1000, stepped: now(), sent: 0, possession: 0 };
     for (const [id, entry] of room.members) {
       const p = players.get(id);
       if (!p) continue;
-      match.entries.set(id, { id, team: entry.team, slot: entry.slot, back: capture(p) });
+      match.entries.set(id, { id, account:reconnect.account(p), team: entry.team, slot: entry.slot, back: capture(p) });
       members.set(id, match);
       p.football = match.id;
       watchOf.delete(id);
@@ -357,6 +360,7 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
   }
 
   function returnPlayer(match, entry, reason) {
+    reconnect.forget(entry);
     const p = players.get(entry.id);
     if (match.holder === entry.id) {
       match.holder = 0;
@@ -383,7 +387,27 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
     if (next) room.host = next[0];
   }
 
-  // Sai da sala, da partida ou da plateia. O anfitrião que sai passa a sala ao jogador mais antigo; sala vazia fecha.
+  // Sai da sala, da partida ou da plateia. O anfitriÃ£o que sai passa a sala ao jogador mais antigo; sala vazia fecha.
+  function suspend(id){
+    const p=players.get(id),match=members.get(id),entry=match?.entries.get(id);
+    if(entry?.offlineUntil)return true;
+    if(!entry||!reconnect.reserve(p,match,entry))return false;
+    if(match.holder===id){match.holder=0;match.ball.vx=match.ball.vy=0;}
+    if(match.shot?.id===id)match.shot=null;
+    match.contacts=new Set();match.lock=null;
+    Object.assign(entry,{inputs:[],dx:0,dy:0,inputAt:0,pendingAction:null});
+    delete p.football;Object.assign(p,entry.back);dirty=true;snapshot(match);return true;
+  }
+  function resume(p,m){
+    if(!eligible(p)||members.has(p.id))return;
+    const r=reconnect.pending(p);
+    if(!r||r.match.room.match!==r.match||m.instance_id!==WMMatch.scope('basketball',r.match).instance_id)return emit(p,{op:'error',code:'resume_missing'});
+    const {match,entry}=reconnect.claim(p,m.instance_id,'basketball'),old=entry.id,room=match.room,choice=room.members.get(old);
+    match.entries.delete(old);members.delete(old);room.members.delete(old);roomOf.delete(old);entry.id=p.id;
+    Object.assign(entry,{inputs:[],received:0,ack:0,sequenced:false,dx:0,dy:0,inputAt:0,pendingAction:null});
+    match.entries.set(p.id,entry);members.set(p.id,match);room.members.set(p.id,choice);roomOf.set(p.id,room);if(room.host===old)room.host=p.id;
+    p.football=match.id;put(p,entry.x,entry.y);p.uT=now();dirty=true;snapshot(match);
+  }
   function leave(id, reason = 'leave') {
     const p = players.get(id);
     if (watchOf.delete(id)) dirty = true;
@@ -424,9 +448,10 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
     if (match.phase !== 'playing' || match.holder !== p.id || match.shot) return;
     const entry = match.entries.get(p.id);
     let aim = direction(entry, m);
-    // Ajuste automático: se um companheiro está dentro do cone, o passe vai até ele.
+    // Ajuste automÃ¡tico: se um companheiro estÃ¡ dentro do cone, o passe vai atÃ© ele.
     let best = null;
     for (const mate of match.entries.values()) {
+      if(mate.offlineUntil)continue;
       if (mate.id === entry.id || mate.team !== entry.team) continue;
       const dx = mate.x - entry.x;
       const dy = mate.y - entry.y;
@@ -454,6 +479,7 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
     let chance = clamp(0.82 - distance * 0.0034, 0.1, 0.8);
     let guard = Infinity;
     for (const other of match.entries.values()) {
+      if(other.offlineUntil)continue;
       if (other.team !== entry.team) guard = Math.min(guard, Math.hypot(other.x - entry.x, other.y - entry.y));
     }
     if (guard < 18) chance *= 0.55;
@@ -500,18 +526,23 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
 
   const invites=require("./match-room-invites")({players,emit,now,roomOf:id=>roomOf.get(id),canJoin:p=>eligible(p)&&!members.has(p.id)&&!watchOf.has(p.id),roomLive:r=>rooms.get(r.id)===r,error});
   function handle(p, m) {
-    if (!live(p)) return;
+    if(!live(p)||p.wmState)return;
+    if(members.get(p.id)?.entries.get(p.id)?.offlineUntil)return;
+    if(!WMMatch.accepts('basketball',members.get(p.id)||(watching(p)?rooms.get(watchOf.get(p.id))?.match:null),m))return;
+    if(reconnect.pending(p)&&!members.has(p.id)&&m.op!=='resume')return error(p,'Reconecte a partida anterior.');
     const time = now();
     let rate = rates.get(p.id);
     if (!rate || time - rate.at >= 1000) { rate = { at: time, n: 0 }; rates.set(p.id, rate); }
     if (++rate.n > 50) return;
+    if(m.op==='resume')return resume(p,m);
     if(m.op==='invite'&&m.version===2)return invites.send(p,m);
     if(m.op==='invite_reply'&&m.version===2){const accepted=invites.reply(p,m);if(accepted){const {room,team}=accepted;const slot=freeSlot(room,team,p.id);if(slot>=0){room.members.set(p.id,{team,slot,order:++orderSeq});roomOf.set(p.id,room);dirty=true;emit(p,lobbyPacket(p));emit(p,{op:'invite_joined'});}}return;}
     if (m.op === 'leave') return leave(p.id);
     const match = members.get(p.id);
     const room = roomOf.get(p.id);
     if (m.op === 'get' || m.op === 'rooms') {
-      if (match) return emit(p, state(match));
+      WMMatch.pageRequest(pages,p.id,m);
+      if (match) return emit(p, WMMatch.packet('basketball',match,state(match)));
       return emit(p, lobbyPacket(p));
     }
     if (m.op === 'unwatch') {
@@ -524,22 +555,22 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
         if (match || room) return error(p, 'Saia da sua sala antes de assistir a outra.');
         if (!inGym(p) || p.football || p.ctf || conflict(p)) return error(p, 'Entre na Quadra de Basquete pelo menu Mundos para assistir.');
         const target = rooms.get(Number(m.room));
-        if (!target) return error(p, 'Essa sala não existe mais.');
+        if (!target) return error(p, 'Essa sala nÃ£o existe mais.');
         const wrong = passwordError(p, target, m.password);
         if (wrong) return error(p, wrong);
         watchOf.set(p.id, target.id);
         dirty = true;
-        if (target.match) emit(p, { ...state(target.match), op: 'watch', players: remoteView(roster(target.match)) });
+        if (target.match) emit(p, WMMatch.packet('basketball',target.match,{ ...state(target.match), op: 'watch', players: remoteView(roster(target.match)) },'spectator'));
         return emit(p, lobbyPacket(p));
       }
-      if (match || room) return error(p, 'Você já está em uma sala. Saia dela antes.');
+      if (match || room) return error(p, 'VocÃª jÃ¡ estÃ¡ em uma sala. Saia dela antes.');
       if (conflict(p) || p.football || p.ctf) return error(p, 'Saia do outro minigame antes de entrar no basquete.');
       if (!eligible(p)) return error(p, whyNot(p));
       if (m.op === 'create') {
         if (!Number.isInteger(m.size) || !SIZES.includes(m.size)) return error(p, 'Escolha o modo: 1v1, 2v2, 3v3, 4v4 ou 5v5.');
         const seconds = Number(m.duration);
-        if (!DURATIONS.includes(seconds)) return error(p, 'Escolha uma duração válida para a partida.');
-        if (rooms.size >= MAX_ROOMS) return error(p, 'Há salas demais agora. Entre em uma existente.');
+        if (!DURATIONS.includes(seconds)) return error(p, 'Escolha uma duraÃ§Ã£o vÃ¡lida para a partida.');
+
         const password = typeof m.password === 'string' ? m.password.slice(0, 16) : '';
         const salt = password ? crypto.randomBytes(8).toString('hex') : '';
         const created = { id: nextRoom++, name: cleanName(m.name, 'Sala de ' + String(p.nm || 'Jogador').slice(0, 14)), host: p.id,
@@ -552,13 +583,13 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
         return emit(p, lobbyPacket(p));
       }
       const target = rooms.get(Number(m.room));
-      if (!target) return error(p, 'Essa sala não existe mais.');
-      if (target.match) return error(p, 'A partida já começou. Você pode assistir.');
+      if (!target) return error(p, 'Essa sala nÃ£o existe mais.');
+      if (target.match) return error(p, 'A partida jÃ¡ comeÃ§ou. VocÃª pode assistir.');
       if (!Number.isInteger(m.team) || m.team < 0 || m.team > 1) return error(p, 'Escolha o time antes de entrar na sala.');
       const wrong = passwordError(p, target, m.password);
       if (wrong) return error(p, wrong);
       const slot = freeSlot(target, m.team, p.id);
-      if (slot < 0) return error(p, 'Esse time está completo. Escolha o outro.');
+      if (slot < 0) return error(p, 'Esse time estÃ¡ completo. Escolha o outro.');
       target.members.set(p.id, { team: m.team, slot, order: ++orderSeq });
       roomOf.set(p.id, target);
       watchOf.delete(p.id);
@@ -571,7 +602,7 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
         const entry = room.members.get(p.id);
         if (entry.team === m.team) return emit(p, lobbyPacket(p));
         const slot = freeSlot(room, m.team, p.id);
-        if (slot < 0) return error(p, 'Esse time está completo.');
+        if (slot < 0) return error(p, 'Esse time estÃ¡ completo.');
         entry.team = m.team;
         entry.slot = slot;
         dirty = true;
@@ -585,7 +616,7 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
         return emit(p, lobbyPacket(p));
       }
       if (m.op === 'start') {
-        if (room.host !== p.id) return error(p, 'Só o anfitrião inicia a partida.');
+        if (room.host !== p.id) return error(p, 'SÃ³ o anfitriÃ£o inicia a partida.');
         for (const id of [...room.members.keys()]) if (!eligible(players.get(id))) leave(id, 'ineligible');
         if (!rooms.has(room.id)) return;
         const why = startError(room);
@@ -606,7 +637,7 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
     }
     if (m.op === 'move' && Number.isFinite(m.dx) && Number.isFinite(m.dy) && Math.hypot(m.dx, m.dy) <= 1.21) {
       if (m.seq !== undefined) {
-        // Cada seq descreve 50 ms. A simulação consome um comando por passo.
+        // Cada seq descreve 50 ms. A simulaÃ§Ã£o consome um comando por passo.
         if (match.phase !== 'playing' || m.match !== match.id || m.round !== match.round ||
           !Number.isSafeInteger(m.seq) || m.seq !== entry.received + 1 || m.seq > 1e9 || entry.inputs.length >= 20) return;
         const facing = m.facing;
@@ -626,7 +657,7 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
 
   const bodyPoint = (body, t) => ({ x: body.x0 + (body.x1 - body.x0) * t, y: body.y0 + (body.y1 - body.y0) * t });
 
-  // Roubo de bola: só vale na transição separado → encostado, para a posse não alternar a cada passo.
+  // Roubo de bola: sÃ³ vale na transiÃ§Ã£o separado â†’ encostado, para a posse nÃ£o alternar a cada passo.
   function stealOnBump(match, motion, t) {
     const previous = match.contacts || new Set();
     const touching = new Set();
@@ -719,17 +750,17 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
   function botGoal(match, entry) {
     const attack = hoops[entry.team];
     const defend = hoops[1 - entry.team];
-    const all = [...match.entries.values()];
+    const all = [...match.entries.values()].filter(e=>!e.offlineUntil);
     const foes = all.filter(other => other.team !== entry.team);
     if (match.holder === entry.id) {
-      // Com a bola: avança até a cesta desviando de quem está perto.
+      // Com a bola: avanÃ§a atÃ© a cesta desviando de quem estÃ¡ perto.
       if (Math.hypot(attack.x - entry.x, attack.y - entry.y) < 60) return null;
       let dir = norm(attack.x - entry.x, attack.y - entry.y);
       const base = dir;
       for (const foe of foes) {
         const gap = Math.hypot(entry.x - foe.x, entry.y - foe.y);
         if (gap <= 0 || gap >= 46) continue;
-        // Defensor à frente: contorna pelo lado oposto a ele (ou pelo lado com mais espaço) e se afasta um pouco.
+        // Defensor Ã  frente: contorna pelo lado oposto a ele (ou pelo lado com mais espaÃ§o) e se afasta um pouco.
         const rel = { x: foe.x - entry.x, y: foe.y - entry.y };
         if (rel.x * base.x + rel.y * base.y < 0) continue;
         const side = { x: -base.y, y: base.x };
@@ -758,13 +789,13 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
       return best;
     };
     if (!match.holder) {
-      // Bola solta: só o mais próximo de cada time corre atrás dela.
+      // Bola solta: sÃ³ o mais prÃ³ximo de cada time corre atrÃ¡s dela.
       const nearest = nearestOf(entry.team, match.ball);
       if (nearest && nearest.id === entry.id) return { x: match.ball.x + match.ball.vx * 0.15, y: match.ball.y + match.ball.vy * 0.15 };
     } else {
       const holder = match.entries.get(match.holder);
       if (holder && holder.team !== entry.team) {
-        // Defesa: o mais próximo pressiona quem tem a bola; os outros marcam um adversário pelo lado da própria cesta.
+        // Defesa: o mais prÃ³ximo pressiona quem tem a bola; os outros marcam um adversÃ¡rio pelo lado da prÃ³pria cesta.
         const nearest = nearestOf(entry.team, holder);
         if (nearest && nearest.id === entry.id) return { x: holder.x, y: holder.y };
         const marks = foes.filter(foe => foe.id !== holder.id).sort((a, b) => a.slot - b.slot);
@@ -775,7 +806,7 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
         }
       }
     }
-    // Ataque sem a bola: ocupa o seu ponto perto da cesta adversária.
+    // Ataque sem a bola: ocupa o seu ponto perto da cesta adversÃ¡ria.
     const inward = norm(centerX - attack.x, centerY - attack.y);
     const depth = entry.slot === 0 ? 125 : 100;
     return { x: attack.x + inward.x * depth, y: attack.y + (SPAWN[entry.slot] ?? 0) * 1.1 };
@@ -792,7 +823,7 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
     return { dx: dx * scale, dy: dy * scale };
   }
 
-  // Decisão de passar ou arremessar de quem está com a bola.
+  // DecisÃ£o de passar ou arremessar de quem estÃ¡ com a bola.
   function botAct(match, entry) {
     if (match.phase !== 'playing' || match.holder !== entry.id || match.shot) return;
     const time = now();
@@ -815,6 +846,7 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
     // Marcado de perto: passa para um companheiro livre que esteja mais perto da cesta.
     let best = null;
     for (const mate of match.entries.values()) {
+      if(mate.offlineUntil)continue;
       if (mate.team !== entry.team || mate.id === entry.id) continue;
       const gap = Math.hypot(mate.x - entry.x, mate.y - entry.y);
       if (gap < 40 || gap > 200 || nearestFoe(mate.x, mate.y) < 30) continue;
@@ -833,7 +865,7 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
       const p = players.get(entry.id);
       // Bots have no player record. Use their own match space for furniture collisions.
       const collisionPlayer = entry.bot ? { id: entry.id, in: interior ? 1 : 0, football: match.id } : p;
-      if (!collisionPlayer) continue;
+      if (!collisionPlayer||entry.offlineUntil) continue;
       const input = entry.sequenced ? entry.inputs.shift() : null;
       const fresh = !entry.sequenced && now() - entry.inputAt <= 250;
       const move = entry.bot ? botMove(match, entry) : null;
@@ -871,7 +903,7 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
   function tick() {
     const time = now();
     invites.sweep();
-    // Quem saiu do ginásio ou desconectou deixa a sala e a plateia.
+    // Quem saiu do ginÃ¡sio ou desconectou deixa a sala e a plateia.
     for (const id of [...roomOf.keys()]) {
       if (members.has(id)) continue;
       const p = players.get(id);
@@ -886,7 +918,8 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
       for (const entry of [...match.entries.values()]) {
         if (entry.bot) continue;
         const p = players.get(entry.id);
-        if (!live(p) || p.hid) leave(entry.id, 'disconnect');
+        if(entry.offlineUntil){if(time>=entry.offlineUntil)leave(entry.id,'disconnect');continue;}
+        if (!live(p) || p.hid){if(!p||p.ws.readyState===1||!suspend(entry.id))leave(entry.id,'disconnect');}
       }
       if (room.match !== match) continue;   // a sala pode ter fechado
       if (match.phase === 'finished') {
@@ -915,17 +948,19 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
       }
       if (room.match === match && time - match.sent >= 50) snapshot(match);
     }
-    // Lista de salas: logo depois de uma mudança e a cada segundo enquanto houver salas (espectadores, status).
+    // Lista de salas: logo depois de uma mudanÃ§a e a cada segundo enquanto houver salas (espectadores, status).
     if ((dirty && time - lobbySent >= 200) || (rooms.size && time - lobbySent >= 1000)) lobbyState();
   }
 
   return {
     handle, tick,
-    has: p => !!p && roomOf.has(p.id),
+    worldMaps:()=>[WMMatch.nativeMap('basketball',court)],
+    matchContext:p=>live(p)?(members.has(p.id)?WMMatch.scope('basketball',members.get(p.id)):WMMatch.scope('basketball',watching(p)?rooms.get(watchOf.get(p.id))?.match:null,'spectator')):null,
+    has: p => !!p && (roomOf.has(p.id)||watchOf.has(p.id)||!!reconnect.pending(p)),
     matchOf: p => (p ? members.get(p.id) : undefined),
     roomOf: p => (p ? roomOf.get(p.id) : undefined),
     // Plateia: p assiste a alguma sala? a e b se enxergam (plateia <-> jogadores da mesma sala)? E os bots da partida
-    // (que não existem em players) para entrar no 'st' de quem joga ou assiste.
+    // (que nÃ£o existem em players) para entrar no 'st' de quem joga ou assiste.
     watches: p => !!p && watching(p),
     sees,
     botView(p) {
@@ -933,7 +968,7 @@ module.exports = function createBasketball({ players, send, authorized, viewPlay
       const match = members.get(p.id) || (watching(p) ? rooms.get(watchOf.get(p.id))?.match : null);
       return match ? remoteView(roster(match)).filter(entry => entry.id < 0) : [];
     },
-    disconnect(id) { invites.disconnect(id); leave(id, 'disconnect'); watchOf.delete(id); guesses.delete(id); rates.delete(id); }
+    disconnect(id) { invites.disconnect(id);if(!suspend(id))leave(id,'disconnect');watchOf.delete(id);guesses.delete(id);rates.delete(id);pages.delete(id); }
   };
 };
 

@@ -10,7 +10,7 @@ const map = require('./dungeon_brasas.json');
 const ruins = require('./dungeon_ruins.json');
 
 test('reviewed generated map is identical in client/backend and has a separate coordinate range', () => {
-  const client = fs.readFileSync(path.join(__dirname, '../../../Aetheriav1/graal-godot/data/dungeon_brasas.json'));
+  const client = fs.readFileSync(path.join(process.env.WM_PROJECT || path.resolve(__dirname, '../../../Aetheriav1/graal-godot'), 'data/dungeon_brasas.json'));
   assert.deepEqual(client, fs.readFileSync(path.join(__dirname, 'dungeon_brasas.json')));
   assert.equal(map.generator.seed, 619);
   assert.equal(map.rooms.length, 9);

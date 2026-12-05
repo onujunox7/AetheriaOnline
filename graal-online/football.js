@@ -1,4 +1,5 @@
 'use strict';
+const WMMatch=require('./world-match-scope');
 
 const FIELD = Object.freeze({ x: 512, y: 1024, w: 576, h: 384, goal: 160 });
 const TEAM_SIZE = 5;
@@ -6,16 +7,16 @@ const POSITIONS = Object.freeze({ attacker: 2, midfielder: 2, keeper: 1 });
 const STEP = 50;
 const DURATION = 300000;
 const RADIUS = 5;
-const SPAWN = 92;          // distância do centro do campo até o ponto de saída de cada time
+const SPAWN = 92;          // distÃ¢ncia do centro do campo atÃ© o ponto de saÃ­da de cada time
 const SPEED = 125;
-const CONTROL_SPEED = SPEED * 0.8; // quem está com a bola corre 20% mais devagar
+const CONTROL_SPEED = SPEED * 0.8; // quem estÃ¡ com a bola corre 20% mais devagar
 const TURN_RATE = 14;       // radianos por segundo durante uma curva com a bola
 
-// Física da bola (px, segundos). Jogadores são corpos cinemáticos de massa infinita.
+// FÃ­sica da bola (px, segundos). Jogadores sÃ£o corpos cinemÃ¡ticos de massa infinita.
 const AREA_DEPTH = 56;
 const BODY = 6;            // raio do corpo do jogador
 const CONTROL_DISTANCE = BODY + RADIUS + 1;
-const CONTROL_PROTECT_MS = 200; // prevent multiple steals during the same contact // bola protegida permanece aos pés
+const CONTROL_PROTECT_MS = 200; // prevent multiple steals during the same contact // bola protegida permanece aos pÃ©s
 const SLIDE_MS=600, SLIDE_CD=1200, FALL_MS=450;
 const HUMAN_BOT_TACKLE_BODY = BODY*2+8;
 const HUMAN_BOT_TACKLE_BALL = BODY+RADIUS+9;
@@ -23,25 +24,25 @@ const SLIDE_TACKLE_BODY = BODY*2+20;
 const SLIDE_TACKLE_BALL = BODY+RADIUS+20;
 const HUMAN_STEAL_PROTECT_MS = 350;
 const POST = 2;            // raio da trave
-const REACH = 22;          // alcance máximo do chute
+const REACH = 22;          // alcance mÃ¡ximo do chute
 const KICK_MIN = 260;      // chute de longe
 const KICK_POWER_MIN = 0.45;
 const KICK_MAX = 330;      // chute colado na bola
-const MAX_BALL = 380;      // velocidade máxima da bola
+const MAX_BALL = 380;      // velocidade mÃ¡xima da bola
 const SUBSTEPS = 4;        // sub-passos por passo de 50 ms (evita atravessar jogadores)
-const ROLL_DAMP = 0.55;    // resistência proporcional à velocidade (1/s)
-const ROLL_DRAG = 22;      // atrito de rolamento constante (px/s²)
-const BOUNCE_WALL = 0.65;  // restituição nas laterais e no fundo
-const BOUNCE_BODY = 0.35;  // restituição no corpo do jogador
-const BOUNCE_POST = 0.6;   // restituição nas traves
+const ROLL_DAMP = 0.55;    // resistÃªncia proporcional Ã  velocidade (1/s)
+const ROLL_DRAG = 22;      // atrito de rolamento constante (px/sÂ²)
+const BOUNCE_WALL = 0.65;  // restituiÃ§Ã£o nas laterais e no fundo
+const BOUNCE_BODY = 0.35;  // restituiÃ§Ã£o no corpo do jogador
+const BOUNCE_POST = 0.6;   // restituiÃ§Ã£o nas traves
 const GRIP = 0.2;          // atrito tangencial no contato
 
-module.exports = function createFootball({ players, send, authorized, viewPlayer, blocksMove = () => false, now = Date.now }) {
+module.exports = function createFootball({ players, send, authorized, viewPlayer, blocksMove = () => false, now = Date.now, resumeGrace=0 }) {
   const queue = new Map();
   const matches = new Map();
   const members = new Map();
   const rates = new Map();
-  let nextId = 1;
+  const reconnect=WMMatch.reconnectRegistry(now,resumeGrace);
   let nextBot = 8000000000000000;
   const roles = [["attacker",0],["midfielder",0],["keeper",0],["attacker",1],["midfielder",1]];
   let queueUntil = 0;
@@ -85,7 +86,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
   }
 
   function roster(match) {
-    return [...match.entries.values()].filter(entry => entry.bot||players.has(entry.id)).map(entry => {
+    return [...match.entries.values()].filter(entry => entry.bot||!entry.offlineUntil&&players.has(entry.id)).map(entry => {
       const p = players.get(entry.id);
       const appearance=entry.bot ? {b:19,h:36,s:0.6,al:1,fl:0,hp:100,hm:100} : viewPlayer(p);
       return { ...appearance, ...(entry.bot?{id:entry.id,nm:entry.nm,an:entry.an,bot:1,mt:0,cy:0,in:0,il:null}:{}), x: entry.x, y: entry.y, team: entry.team, position: entry.position, slot: entry.slot, ack: entry.ack, kickAck:entry.kickAck||0,kickOk:!!entry.kickOk, keeper: entry.position === 'keeper', slide: Math.max(0,(entry.slideUntil||0)-now()), slideCd:Math.max(0,(entry.slideReady||0)-now()), slideDx:entry.slideDx||0, slideDy:entry.slideDy||0, fall:Math.max(0,(entry.fallUntil||0)-now()), fallSide:entry.fallSide||1 };
@@ -108,13 +109,14 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
   function snapshot(match) {
     const data = state(match);
     for (const entry of match.entries.values()) {
+      if(entry.offlineUntil)continue;
       const p = players.get(entry.id);
-      // Ping (ida e volta, ms) medido pelo servidor: o cliente usa para alinhar a correção da bola.
+      // Ping (ida e volta, ms) medido pelo servidor: o cliente usa para alinhar a correÃ§Ã£o da bola.
       const rtt = p && p.ws && Number.isFinite(p.ws.pingMs) ? Math.min(600, Math.max(0, Math.round(p.ws.pingMs))) : 0;
-      emit(p, { ...data, rtt });
+      emit(p, WMMatch.packet('football',match,{ ...data, rtt }));
     }
     match.sent = now();
-    lobby.snapshot(match,data);
+    lobby.snapshot(match,WMMatch.packet('football',match,data,'spectator'));
   }
 
   function keeperArea(team) {
@@ -212,14 +214,14 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
 
   function start(ids, choices = queue, duration = DURATION, botSize=0) {
     const match = {
-      id: 'football-' + nextId++, entries: new Map(), score: [0, 0],
+      id: WMMatch.newMatchId('football'), wmGeometry:WMMatch.nativeMap('football',FIELD), entries: new Map(), score: [0, 0],
       phase: 'kickoff', until: now() + 3000, ends: 0, stepped: now(), sent: 0, duration
     };
     for (let index = 0; index < ids.length; index++) {
       const p = players.get(ids[index]);
       const choice = choices.get(p.id);
       if(choices===queue) queue.delete(p.id);
-      const entry = { id: p.id, team: choice.team, position: choice.position, slot: choice.slot, kickAt: -Infinity,
+      const entry = { id: p.id, account:reconnect.account(p), team: choice.team, position: choice.position, slot: choice.slot, kickAt: -Infinity,
         back: { x: p.x, y: p.y, an: p.an, in: p.in || 0, il: p.il || null } };
       match.entries.set(p.id, entry);
       members.set(p.id, match);
@@ -258,6 +260,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
   }
 
   function returnPlayer(match, entry, reason) {
+    reconnect.forget(entry);
     const p = players.get(entry.id);
     if (match.control && match.control.id === entry.id) {
       match.control = null;
@@ -278,6 +281,26 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     emit(p, { op: 'end', reason, x: p.x, y: p.y, score: [...match.score], winner: match.winner ?? -1 });
   }
 
+  function suspend(id){
+    const p=players.get(id),match=members.get(id),entry=match?.entries.get(id);
+    if(entry?.offlineUntil)return true;
+    if(!entry||!reconnect.reserve(p,match,entry))return false;
+    if(match.holder===id){match.holder=0;match.ball.vx=match.ball.vy=0;}
+    if(match.control?.id===id){match.control=null;match.ball.vx=match.ball.vy=0;}
+    match.contacts=new Set();match.release=null;
+    Object.assign(entry,{inputs:[],dx:0,dy:0,inputAt:0,pendingKick:null,pendingSlide:null,slideUntil:0});
+    delete p.football;Object.assign(p,entry.back);lobby.disconnect(id,true);snapshot(match);return true;
+  }
+  function resume(p,m){
+    if(!eligible(p)||members.has(p.id))return;
+    const r=reconnect.pending(p);
+    if(!r||!matches.has(r.match.id)||m.instance_id!==WMMatch.scope('football',r.match).instance_id)return emit(p,{op:'error',code:'resume_missing'});
+    const {match,entry}=reconnect.claim(p,m.instance_id,'football'),old=entry.id;
+    match.entries.delete(old);members.delete(old);entry.id=p.id;
+    Object.assign(entry,{inputs:[],received:0,ack:0,sequenced:false,dx:0,dy:0,inputAt:0,kickAck:0,kickOk:false,pendingKick:null,pendingSlide:null});
+    match.entries.set(p.id,entry);members.set(p.id,match);lobby.rebind(match,old,p.id);
+    p.football=match.id;p.in=0;p.il=null;p.x=entry.x;p.y=entry.y;p.uT=now();snapshot(match);
+  }
   function leave(id, reason = 'leave') {
     const p = players.get(id);
     const queued = queue.delete(id);
@@ -298,7 +321,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     if(now()<(entry.fallUntil||0))return false;
     const throwing = match.holder === p.id;
     const controlled=match.control?.id===p.id;
-    // Bola conduzida só sai por chute do dono ou por uma trombada registrada no passo físico.
+    // Bola conduzida sÃ³ sai por chute do dono ou por uma trombada registrada no passo fÃ­sico.
     if (match.control && match.control.id !== p.id) return false;
     if (m.hold !== undefined && !throwing) return false;
     if (match.holder && (!throwing || m.hold !== match.hold || m.match !== match.id || m.round !== match.round)) return false;
@@ -335,32 +358,36 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
   }
 
   function handle(p, m) {
-    if (!live(p)) return;
+    if(!live(p)||p.wmState)return;
+    if(members.get(p.id)?.entries.get(p.id)?.offlineUntil)return;
+    if(!WMMatch.accepts('football',members.get(p.id)||lobby.watchedMatch(p),m))return;
+    if(reconnect.pending(p)&&!members.has(p.id)&&m.op!=='resume')return error(p,'Reconecte a partida anterior.');
     const time = now();
     let rate = rates.get(p.id);
     if (!rate || time - rate.at >= 1000) { rate = { at: time, n: 0 }; rates.set(p.id, rate); }
     if (++rate.n > 50) return;
+    if(m.op==='resume')return resume(p,m);
     if(lobby.handle(p,m))return;
     if(m.op==='join'&&lobby.has(p))return error(p,'Saia da sala antes de entrar na fila.');
     if (m.op === 'leave') return leave(p.id);
     const match = members.get(p.id);
     if (m.op === 'get') {
-      if (match) return emit(p, state(match));
+      if (match) return emit(p, WMMatch.packet('football',match,state(match)));
       return emit(p, queuePacket(p.id));
     }
     if (m.op === 'join') {
       if (m.version !== 1) return error(p, 'Atualize o jogo para jogar futebol.');
-      if (match) return emit(p, state(match));
+      if (match) return emit(p, WMMatch.packet('football',match,state(match)));
       if (!Number.isInteger(m.team) || m.team < 0 || m.team > 1 || typeof m.position !== 'string' || !Object.hasOwn(POSITIONS, m.position)) {
-        return error(p, 'Escolha o time e a posição antes de entrar na fila.');
+        return error(p, 'Escolha o time e a posiÃ§Ã£o antes de entrar na fila.');
       }
-      if (!eligible(p)) return error(p, 'Entre a pé, vivo e sem carregar itens, no mundo principal e fora do Spar.');
+      if (!eligible(p)) return error(p, 'Entre a pÃ©, vivo e sem carregar itens, no mundo principal e fora do Spar.');
       const previous = queue.get(p.id);
       const samePosition = previous && previous.team === m.team && previous.position === m.position;
       const slot = m.slot === undefined ? (samePosition ? previous.slot : freeSlot(queue.entries(), m.team, m.position, p.id)) : m.slot;
-      if (!Number.isInteger(slot) || slot < 0 || slot >= POSITIONS[m.position]) return error(p, 'Essa vaga não está disponível nesse time.');
+      if (!Number.isInteger(slot) || slot < 0 || slot >= POSITIONS[m.position]) return error(p, 'Essa vaga nÃ£o estÃ¡ disponÃ­vel nesse time.');
       const occupied = [...queue.entries()].some(([id, choice]) => id !== p.id && choice.team === m.team && choice.position === m.position && choice.slot === slot);
-      if (occupied) return error(p, 'Essa vaga acabou de ser ocupada. Escolha outra posição no campo.');
+      if (occupied) return error(p, 'Essa vaga acabou de ser ocupada. Escolha outra posiÃ§Ã£o no campo.');
       if (samePosition && previous.slot === slot) return emit(p, queuePacket(p.id));
       queue.set(p.id, { team: m.team, position: m.position, slot });
       queueState();
@@ -373,17 +400,17 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
           !Object.hasOwn(POSITIONS, m.position) || match.phase === 'finished') return;
       const entry = match.entries.get(p.id);
       if (entry.position === m.position && (m.slot === undefined || m.slot === entry.slot)) return emit(p, state(match));
-      if (match.holder === p.id) return error(p, 'Lance a bola antes de trocar de posição.');
+      if (match.holder === p.id) return error(p, 'Lance a bola antes de trocar de posiÃ§Ã£o.');
       const slot = m.slot === undefined ? freeSlot(match.entries.entries(), entry.team, m.position, p.id) : m.slot;
-      if (!Number.isInteger(slot) || slot < 0 || slot >= POSITIONS[m.position]) return error(p, 'Essa vaga não está disponível no seu time.');
+      if (!Number.isInteger(slot) || slot < 0 || slot >= POSITIONS[m.position]) return error(p, 'Essa vaga nÃ£o estÃ¡ disponÃ­vel no seu time.');
       const occupied = [...match.entries.values()].some(other => other.id !== p.id && other.team === entry.team && other.position === m.position && other.slot === slot);
-      if (occupied) return error(p, 'Essa vaga já está ocupada no seu time.');
+      if (occupied) return error(p, 'Essa vaga jÃ¡ estÃ¡ ocupada no seu time.');
       entry.position = m.position;
       entry.slot = slot;
       snapshot(match);
       return;
     }
-    if (m.op === 'keeper') return error(p, 'Escolha a posição no menu do futebol.');
+    if (m.op === 'keeper') return error(p, 'Escolha a posiÃ§Ã£o no menu do futebol.');
     if (m.op === 'slide') {
       const e=match.entries.get(p.id),len=Math.hypot(m.dx,m.dy);
       if(!e||match.phase!=='playing'||m.match!==match.id||m.round!==match.round||!Number.isFinite(m.dx)||!Number.isFinite(m.dy)||len<0.01||len>1.21||
@@ -407,7 +434,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     if (m.op === 'move' && Number.isFinite(m.dx) && Number.isFinite(m.dy) && Math.hypot(m.dx, m.dy) <= 1.21) {
       const entry = match.entries.get(p.id);
       if (m.seq !== undefined) {
-        // Cada seq descreve 50 ms. A simulação consome um comando por passo.
+        // Cada seq descreve 50 ms. A simulaÃ§Ã£o consome um comando por passo.
         if (match.phase !== 'playing' || m.match !== match.id || m.round !== match.round ||
           !Number.isSafeInteger(m.seq) || m.seq !== entry.received + 1 || m.seq > 1e9 || entry.inputs.length >= 20) return;
         const facing = m.facing;
@@ -434,8 +461,8 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     snapshot(match);
   }
 
-  // Colisão círculo × círculo entre a bola e um corpo (jogador ou trave).
-  // O corpo tem massa infinita: a bola reflete a velocidade relativa com restituição
+  // ColisÃ£o cÃ­rculo Ã— cÃ­rculo entre a bola e um corpo (jogador ou trave).
+  // O corpo tem massa infinita: a bola reflete a velocidade relativa com restituiÃ§Ã£o
   // e perde um pouco de velocidade tangencial (atrito). Um jogador correndo "conduz" a bola.
   function collide(ball, px, py, pvx, pvy, radius, bounce, dribble = false) {
     const minimum = radius + RADIUS;
@@ -455,8 +482,8 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     const rvy = ball.vy - pvy;
     const normal = rvx * nx + rvy * ny;
     const bodySpeed = Math.hypot(pvx, pvy);
-    // Condução frontal mantém a linha de movimento e o afastamento lateral existente.
-    // A separação radial e a restituição amplificavam pequenos contatos fora do centro.
+    // ConduÃ§Ã£o frontal mantÃ©m a linha de movimento e o afastamento lateral existente.
+    // A separaÃ§Ã£o radial e a restituiÃ§Ã£o amplificavam pequenos contatos fora do centro.
     if (dribble && bodySpeed > 0 &&
         (nx * pvx + ny * pvy) / bodySpeed >= 0.5 &&
         Math.hypot(ball.vx, ball.vy) <= bodySpeed * 1.5) {
@@ -474,7 +501,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     }
     ball.x = px + nx * minimum;
     ball.y = py + ny * minimum;
-    if (normal >= 0) return 'contact'; // já está se afastando
+    if (normal >= 0) return 'contact'; // jÃ¡ estÃ¡ se afastando
     const tangent = rvx * -ny + rvy * nx;
     const outward = -normal * bounce;
     const slide = tangent * (1 - GRIP);
@@ -493,7 +520,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     return contact;
   }
 
-  // A posse não expira por distância, curva, parada ou parede: a bola acompanha os pés.
+  // A posse nÃ£o expira por distÃ¢ncia, curva, parada ou parede: a bola acompanha os pÃ©s.
   function steerDribble(match, body, t, dt) {
     const control = match.control;
     if (!body || !control) {
@@ -530,8 +557,8 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     return { x: body.x0 + (body.x1 - body.x0) * t, y: body.y0 + (body.y1 - body.y0) * t };
   }
 
-  // Uma trombada só conta na transição separado → encostado. Assim dois corpos que
-  // continuam sobrepostos não ficam roubando a posse um do outro a cada subpasso.
+  // Uma trombada sÃ³ conta na transiÃ§Ã£o separado â†’ encostado. Assim dois corpos que
+  // continuam sobrepostos nÃ£o ficam roubando a posse um do outro a cada subpasso.
   function stealOnBump(match, motion, t) {
     const previous = match.contacts || new Set();
     const touching = new Set();
@@ -594,7 +621,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     match.control = { id: body.id, dx: dx / length, dy: dy / length, protectedUntil: now() + (candidate.humanVsBot ? HUMAN_STEAL_PROTECT_MS : CONTROL_PROTECT_MS) };
   }
 
-  // Bolas lentas são dominadas no contato. Chutes rápidos continuam rebatendo no corpo.
+  // Bolas lentas sÃ£o dominadas no contato. Chutes rÃ¡pidos continuam rebatendo no corpo.
   function acquireControl(match, motion, t) {
     const ball = match.ball;
     if (Math.hypot(ball.vx, ball.vy) > SPEED * 1.5) return false;
@@ -638,7 +665,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
           const next = motion.find(body => body.id === match.control.id);
           steerDribble(match, next, t, 0);
         }
-        // Também é possível conduzir até dentro do gol; a rodada reinicia normalmente.
+        // TambÃ©m Ã© possÃ­vel conduzir atÃ© dentro do gol; a rodada reinicia normalmente.
         const mouth = Math.abs(ball.y - FIELD.y - FIELD.h / 2) <= FIELD.goal / 2 - RADIUS;
         if (mouth && ball.x > FIELD.x + FIELD.w) { goal(match, 0); return; }
         if (mouth && ball.x < FIELD.x) { goal(match, 1); return; }
@@ -670,7 +697,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
         ball.vy *= 0.96;
       }
     }
-    // A bola protegida usa a velocidade do dono e não sofre atrito de rolamento.
+    // A bola protegida usa a velocidade do dono e nÃ£o sofre atrito de rolamento.
     if (match.control) return;
     const speed = Math.hypot(ball.vx, ball.vy);
     if (speed > 0) {
@@ -694,6 +721,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       const sx=entry.x+dx*CONTROL_DISTANCE,sy=entry.y+dy*CONTROL_DISTANCE;
       let clearance=100;
       for(const other of match.entries.values()){
+        if(other.offlineUntil)continue;
         if(other.id===entry.id)continue;
         const ox=other.x-sx,oy=other.y-sy;
         const projection=ox*dx+oy*dy;
@@ -722,6 +750,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       const moved=Math.hypot(x-entry.x,y-entry.y);
       let lane=32;
       for(const other of match.entries.values()){
+        if(other.offlineUntil)continue;
         if(other.id===entry.id)continue;
         const ox=other.x-entry.x,oy=other.y-entry.y;
         const along=ox*vx+oy*vy;
@@ -776,11 +805,11 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     if(!match.holder&&(!owner||owner.id===entry.id)&&dist<=REACH&&(Math.abs(goalX-entry.x)<180||entry.position==='keeper'||entry.botBlocked>=450)){
       entry.botKick=botClearance(match,entry);
     }
-    // Aproxima o portador pelo corpo, não apenas pela bola à frente dele.
+    // Aproxima o portador pelo corpo, nÃ£o apenas pela bola Ã  frente dele.
     if(owner&&owner.team!==entry.team&&!match.holder&&entry.position!=='keeper'){
       const nearest=[...match.entries.values()].filter(e=>e.bot&&e.team===entry.team&&e.position!=='keeper').sort((a,b)=>Math.hypot(a.x-owner.x,a.y-owner.y)-Math.hypot(b.x-owner.x,b.y-owner.y))[0];
       if(nearest?.id===entry.id){
-        // Chega ao lado da bola, contornando o corpo do portador em vez de ficar preso atrás.
+        // Chega ao lado da bola, contornando o corpo do portador em vez de ficar preso atrÃ¡s.
         const ox=ball.x-owner.x,oy=ball.y-owner.y;
         const gap=Math.hypot(ox,oy)||1;
         const sx=entry.x-owner.x,sy=entry.y-owner.y;
@@ -793,9 +822,10 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     }
     let dx=tx-entry.x,dy=ty-entry.y,len=Math.hypot(dx,dy);
     if(len<3)return {dx:0,dy:0};
-    // Separação leve evita bots empilhados em posições de apoio.
+    // SeparaÃ§Ã£o leve evita bots empilhados em posiÃ§Ãµes de apoio.
     if(owner?.id!==entry.id&&Math.hypot(ball.x-tx,ball.y-ty)>20){
       for(const other of match.entries.values()){
+        if(other.offlineUntil)continue;
         if(other.id===entry.id||other.team!==entry.team)continue;
         const ox=entry.x-other.x,oy=entry.y-other.y,gap=Math.hypot(ox,oy);
         if(gap>0.01&&gap<20){dx+=ox/gap*(20-gap)*0.9;dy+=oy/gap*(20-gap)*0.9;}
@@ -811,6 +841,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     const time=now();
     if(!d||time<(entry.fallUntil||0))return target;
     for(const other of match.entries.values()){
+        if(other.offlineUntil)continue;
       if(other.id===entry.id||time<(other.fallUntil||0))continue;
       const lateral=Math.abs(entry[otherAxis]-other[otherAxis]);
       if(lateral>=BODY*2)continue;
@@ -825,6 +856,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
   function step(match) {
     const motion = [];
     for (const entry of match.entries.values()) {
+      if(entry.offlineUntil)continue;
       const p = players.get(entry.id);
       const input = entry.sequenced ? entry.inputs.shift() : null;
       const fresh = !entry.sequenced && now() - entry.inputAt <= 250;
@@ -863,7 +895,7 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
       }
       entry.an = (dx || dy ? 'Run_' : 'Idle_') + (entry.facing || (entry.team === 0 ? 'Right' : 'Left'));
       if(p)p.an=entry.an;
-      // Velocidade real (já limitada pelas bordas) para a colisão com a bola.
+      // Velocidade real (jÃ¡ limitada pelas bordas) para a colisÃ£o com a bola.
       motion.push({ id: entry.id, bot:!!entry.bot,intentX:dx,intentY:dy, keeper: entry.position === 'keeper', team: entry.team, x0, y0, x1: entry.x, y1: entry.y, facing: input ? input.facing : null,
         vx: (entry.x - x0) * 1000 / STEP, vy: (entry.y - y0) * 1000 / STEP });
     }
@@ -893,7 +925,8 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
     for (const match of matches.values()) {
       for (const entry of [...match.entries.values()]) {
         const p = players.get(entry.id);
-        if (!entry.bot&&(!live(p) || p.hid)) leave(entry.id, 'disconnect');
+        if(entry.offlineUntil){if(time>=entry.offlineUntil)leave(entry.id,'disconnect');continue;}
+        if (!entry.bot&&(!live(p) || p.hid)) {if(!p||p.ws.readyState===1||!suspend(entry.id))leave(entry.id,'disconnect');}
       }
       if (!matches.has(match.id)) continue;
       if (match.phase === 'finished') {
@@ -929,8 +962,10 @@ module.exports = function createFootball({ players, send, authorized, viewPlayer
 
   return {
     handle, tick,
-    has: p => !!p && (queue.has(p.id) || members.has(p.id) || lobby.has(p)),
-    disconnect(id) { lobby.disconnect(id); leave(id, 'disconnect'); rates.delete(id); }
+    worldMaps:()=>[WMMatch.nativeMap('football',FIELD)],
+    matchContext:p=>live(p)?(members.has(p.id)?WMMatch.scope('football',members.get(p.id)):WMMatch.scope('football',lobby.watchedMatch(p),'spectator')):null,
+    has: p => !!p && (queue.has(p.id) || members.has(p.id) || lobby.has(p)||!!reconnect.pending(p)),
+    disconnect(id) { if(!suspend(id)){lobby.disconnect(id);leave(id,'disconnect');}rates.delete(id); }
   };
 };
 

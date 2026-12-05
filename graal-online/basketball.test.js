@@ -149,7 +149,8 @@ test('time cheio recusa mais um jogador e quem já começou não entra, só assi
   assert.match(last(late, 'error').message, /come/);
   watch(late, room);
   assert.ok(last(late, 'watch'));
-  assert.equal(game.has(late), false);
+  assert.equal(game.has(late), true);
+  assert.equal(game.matchContext(late).role,'spectator');
 });
 
 test('arremesso certo de perto vale 2, devolve a posse ao adversário e reinicia a rodada', () => {
@@ -478,13 +479,15 @@ test('jogador em outro minigame ou fora do espaço permitido não entra na sala'
   assert.match(last(c, 'error').message, /sala/);
 });
 
-test('há um limite de salas simultâneas', () => {
+test('rooms grow beyond the previous cap and remain accessible by pagination', () => {
   const { add, create, game, last } = setup();
-  for (let i = 1; i <= MAX_ROOMS; i++) create(add(i));
-  const extra = add(100);
-  create(extra);
-  assert.match(last(extra, 'error').message, /salas demais/);
-  assert.equal(game.has(extra), false);
+  for (let i = 1; i <= 70; i++) {const p=add(i);create(p);assert.equal(game.has(p),true);}
+  const viewer=add(100);
+  game.handle(viewer,{op:'get',page:2});
+  const page=last(viewer,'lobby');
+  assert.equal(page.total_rooms,70);
+  assert.equal(page.page,2);
+  assert.equal(page.rooms.length,22);
 });
 
 test('nome da sala é limpo e limitado', () => {
